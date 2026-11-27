@@ -130,7 +130,7 @@ bool IsHostOrSubdomainOf(const std::string& host, std::string_view domain) {
 }
 
 bool IsYouTubeVotInitiator(const url::Origin& origin) {
-  if (!origin.SchemeIs("https")) {
+  if (origin.scheme() != "https") {
     return false;
   }
   const std::string host = origin.host();
