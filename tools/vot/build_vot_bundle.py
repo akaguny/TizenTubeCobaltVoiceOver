@@ -204,6 +204,20 @@ def main() -> None:
     mark = "// ==/UserScript=="
     body = src[src.find(mark) + len(mark):].lstrip() if mark in src else src
 
+    # Upstream mounts its UI on `#container` for YouTube TV. On the TV DOM that
+    # element exists but does not contain the <video>, so VOT's video observer
+    # never finds a container and the overlay is never created. Mount on the
+    # player element that actually wraps the video instead.
+    tv_selector_old = "startsWith(`/tv`),selector:`#container`"
+    tv_selector_new = "startsWith(`/tv`),selector:`.html5-video-player`"
+    tv_selector_count = body.count(tv_selector_old)
+    if tv_selector_count != 1:
+        raise SystemExit(
+            "expected exactly one YouTube TV site selector in the upstream "
+            f"bundle, found {tv_selector_count}; update build_vot_bundle.py"
+        )
+    body = body.replace(tv_selector_old, tv_selector_new)
+
     out = (
         f"// Generated from VOT {version} + TV adapter\n"
         "(function(){\n"
