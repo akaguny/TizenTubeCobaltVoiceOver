@@ -22,10 +22,12 @@ if(!/(^|\.)youtube(-nocookie|kids)?\.com$/i.test(location.hostname||""))return;
     // the native bridge, so it still bypasses renderer CORS.
     store.set("translateProxyEnabled",0);
     store.set("translateProxyEnabledDefault",false);
+    // There is no mouse on a TV, so VOT's auto-hide leaves the overlay at
+    // opacity 0 forever (no pointermove can bring it back). Keep it visible.
+    store.set("autoHideButtonDelay",86400000);
     if(store.get("tvDefaultsSeeded",false)!=="1.12.10"){
       store.set("translationHotkey","V");
       store.set("buttonPos","right");
-      store.set("autoHideButtonDelay",2000);
       store.set("localeLangOverride","ru");
       store.set("tvDefaultsSeeded","1.12.10");
     }
