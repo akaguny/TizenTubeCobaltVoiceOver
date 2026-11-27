@@ -28,9 +28,22 @@ if(!/(^|\.)youtube(-nocookie|kids)?\.com$/i.test(location.hostname||""))return;
   globalThis.GM_setValue=(k,v)=>store.set(k,v);
   globalThis.GM_deleteValue=k=>store.del(k);
   globalThis.GM_listValues=()=>store.list();
+  // YouTube TV ships a CSP without 'unsafe-inline', so a <style> element is
+  // dropped with a console violation. A constructable stylesheet is not.
+  const adopted=[];
   globalThis.GM_addStyle=css=>{
+    const text=String(css||"");
+    try{
+      if(typeof CSSStyleSheet==="function"&&"adoptedStyleSheets" in document){
+        const sheet=new CSSStyleSheet();
+        sheet.replaceSync(text);
+        document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
+        adopted.push(sheet);
+        return sheet;
+      }
+    }catch(_){}
     const s=document.createElement("style");
-    s.textContent=String(css||"");
+    s.textContent=text;
     (document.head||document.documentElement).appendChild(s);
     return s;
   };
@@ -278,12 +291,15 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     btn.setAttribute("role","button");
     btn.setAttribute("tabindex","0");
     btn.setAttribute("aria-label","Включить или выключить озвучку VOT");
-    btn.style.cssText=[
-      "position:fixed","right:48px","bottom:96px","z-index:2147483000",
-      "padding:10px 18px","border-radius:24px","font:600 20px/1.2 sans-serif",
-      "background:rgba(0,0,0,.65)","color:#fff","border:2px solid rgba(255,255,255,.35)",
-      "pointer-events:auto","user-select:none","transition:background .15s,border-color .15s",
-    ].join(";");
+    // Individual CSSOM writes: a style attribute would be refused by the page CSP.
+    const S=btn.style;
+    S.position="fixed";S.right="48px";S.bottom="96px";S.zIndex="2147483000";
+    S.padding="10px 18px";S.borderRadius="24px";S.fontFamily="sans-serif";
+    S.fontSize="20px";S.fontWeight="600";S.lineHeight="1.2";
+    S.backgroundColor="rgba(0,0,0,.65)";S.color="#fff";
+    S.border="2px solid rgba(255,255,255,.35)";
+    S.pointerEvents="auto";S.userSelect="none";
+    S.transition="background .15s,border-color .15s";
     const onFocus=()=>{btn.style.borderColor="#fff";btn.style.background="rgba(200,40,40,.85)"};
     const onBlur=()=>{btn.style.borderColor="rgba(255,255,255,.35)";btn.style.background="rgba(0,0,0,.65)"};
     btn.addEventListener("focus",onFocus);
