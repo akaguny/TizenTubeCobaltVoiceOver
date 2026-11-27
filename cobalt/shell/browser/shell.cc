@@ -46,6 +46,9 @@
 #include "cobalt/shell/browser/shell_devtools_frontend.h"
 #endif
 #include "cobalt/shell/browser/shell_javascript_dialog_manager.h"
+#if BUILDFLAG(IS_ANDROIDTV)
+#include "cobalt/shell/browser/vot_net_bridge.h"
+#endif
 #include "cobalt/shell/common/shell_switches.h"
 #include "cobalt/shell/common/url_constants.h"
 #include "cobalt/shell/embedded_resources/embedded_js.h"
@@ -257,6 +260,9 @@ Shell::Shell(std::unique_ptr<WebContents> web_contents,
 
   if (!skip_for_testing_) {
     RegisterInjectedJavaScript();
+#if BUILDFLAG(IS_ANDROIDTV)
+    RegisterVotNetBridge();
+#endif
   }
 
 #if BUILDFLAG(IS_ANDROIDTV)
@@ -663,6 +669,24 @@ void Shell::RegisterInjectedJavaScript() {
     }
   }
 }
+
+#if BUILDFLAG(IS_ANDROIDTV)
+void Shell::RegisterVotNetBridge() {
+  // Same origin rules as the VOT document-start script. The bridge only exists
+  // on YouTube pages, and the host allowlist is enforced again in C++.
+  std::vector<std::string> allowed_origins = {
+      "https://youtube.com",           "https://*.youtube.com",
+      "https://youtube-nocookie.com",  "https://*.youtube-nocookie.com",
+      "https://youtubekids.com",       "https://*.youtubekids.com"};
+  std::u16string error = js_communication_host_->AddWebMessageHostFactory(
+      std::make_unique<VotNetHostFactory>(web_contents_.get()), u"votNet",
+      allowed_origins);
+  if (!error.empty()) {
+    LOG(WARNING) << "Failed to register VOT net bridge: "
+                 << base::UTF16ToUTF8(error);
+  }
+}
+#endif  // BUILDFLAG(IS_ANDROIDTV)
 
 void Shell::LoadSplashScreenWebContents() {
   if (splash_screen_web_contents_) {

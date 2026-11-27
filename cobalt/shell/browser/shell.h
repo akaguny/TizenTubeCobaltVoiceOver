@@ -289,6 +289,9 @@ class Shell : public WebContentsDelegate, public WebContentsObserver {
   void DidStopLoading() override;
 
   void RegisterInjectedJavaScript();
+#if BUILDFLAG(IS_ANDROIDTV)
+  void RegisterVotNetBridge();
+#endif
   void SwitchToMainWebContents();
   void ScheduleSwitchToMainWebContents();
   void ClosingSplashScreenWebContents();
