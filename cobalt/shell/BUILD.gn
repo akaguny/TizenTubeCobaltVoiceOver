@@ -537,6 +537,7 @@ config("embed_polyfilled_javascript_config") {
 action("embed_polyfilled_javascript") {
   script = "//cobalt/build/generate_data_header.py"
   outputs = [ "$target_gen_dir/embedded_resources/embedded_js.h" ]
+  sources = [ "embedded_resources/cobalt_java_script_polyfill/vot_android_tv.user.js" ]
   public_configs = [ ":embed_polyfilled_javascript_config" ]
 
   args = [

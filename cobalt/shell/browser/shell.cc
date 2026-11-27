@@ -642,7 +642,17 @@ void Shell::RegisterInjectedJavaScript() {
 
     // Inject a script at document start for all origins
     const std::u16string script(base::UTF8ToUTF16(js));
-    const std::vector<std::string> allowed_origins({"*"});
+    std::vector<std::string> allowed_origins({"*"});
+#if BUILDFLAG(IS_ANDROIDTV)
+    // VOT is restricted to YouTube origins on Android TV.
+    if (base::EndsWith(file_name, "vot_android_tv.user.js")) {
+      allowed_origins = {"https://youtube.com", "https://*.youtube.com",
+                         "https://youtube-nocookie.com",
+                         "https://*.youtube-nocookie.com",
+                         "https://youtubekids.com",
+                         "https://*.youtubekids.com"};
+    }
+#endif  // BUILDFLAG(IS_ANDROIDTV)
     auto result = js_communication_host_->AddDocumentStartJavaScript(
         script, allowed_origins);
 
