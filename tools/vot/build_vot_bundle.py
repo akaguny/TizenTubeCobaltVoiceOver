@@ -37,6 +37,11 @@ SHIM = r'''
   try{
     // ingest.nirel.cc is intentionally blocked; sending reports only wastes time.
     store.set("sendErrorReports",false);
+    // Use api.browser.yandex.ru directly. The vtrans worker used by proxy mode
+    // 1 times out on this device, and api.browser.yandex.ru is allowlisted by
+    // the native bridge, so it still bypasses renderer CORS.
+    store.set("translateProxyEnabled",0);
+    store.set("translateProxyEnabledDefault",false);
     if(store.get("tvDefaultsSeeded",false)!==__VQ__){
       store.set("translationHotkey","V");
       store.set("buttonPos","right");
@@ -461,6 +466,22 @@ def main() -> None:
             f"found {video_data_count}; update build_vot_bundle.py"
         )
     body = body.replace(video_data_old, video_data_new)
+
+    # VOT forces translateProxyEnabled=1 when it does not recognize the script
+    # handler, which routes requests to vot-worker.vtrans.eu.cc. That host is
+    # unreachable from this device (timeouts); api.browser.yandex.ru works and
+    # is still routed through the native bridge by VOT's host policy.
+    proxy_force_old = (
+        "!this.data.translateProxyEnabled&&ls&&"
+        "(this.data.translateProxyEnabled=1)"
+    )
+    proxy_force_count = body.count(proxy_force_old)
+    if proxy_force_count != 1:
+        raise SystemExit(
+            "expected exactly one forced proxy-mode branch in the upstream "
+            f"bundle, found {proxy_force_count}; update build_vot_bundle.py"
+        )
+    body = body.replace(proxy_force_old, "0")
 
     # VOT asks cloudflare-dns.com for the country (used for proxy heuristics).
     # That probe is unreachable on this device and only logs an error. The
