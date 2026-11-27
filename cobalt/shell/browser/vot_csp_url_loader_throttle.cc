@@ -56,17 +56,21 @@ std::string_view DirectiveName(std::string_view directive) {
 }
 
 // Appends the allowlist to the first connect-src directive of a single CSP
-// policy. When connect-src is absent, a new connect-src directive is created
-// so that the policy's default-src fallback keeps applying to other
-// destinations.
+// policy. When connect-src is absent, a connect-src directive mirroring the
+// policy's default-src is created so that the existing restrictions keep
+// applying. A policy that specifies neither directive does not restrict
+// connections at all, so it is left untouched: adding connect-src there would
+// make it stricter and break the page.
 std::string AddSourcesToPolicy(std::string_view policy) {
   const std::vector<std::string_view> directives = base::SplitStringPiece(
       policy, ";", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
 
+  bool has_default_src = false;
   std::string default_src_value;
   for (std::string_view directive : directives) {
     const std::string_view name = DirectiveName(directive);
     if (base::EqualsCaseInsensitiveASCII(name, "default-src")) {
+      has_default_src = true;
       std::string_view trimmed =
           base::TrimWhitespaceASCII(directive, base::TRIM_ALL);
       default_src_value = std::string(base::TrimWhitespaceASCII(
@@ -88,6 +92,9 @@ std::string AddSourcesToPolicy(std::string_view policy) {
   }
 
   if (!extended) {
+    if (!has_default_src) {
+      return std::string(policy);
+    }
     std::string new_directive = "connect-src";
     if (!default_src_value.empty()) {
       new_directive.append(" ");
