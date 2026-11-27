@@ -44,6 +44,7 @@
 #include "cobalt/shell/browser/shell_browser_main_parts.h"
 #include "cobalt/shell/browser/shell_devtools_manager_delegate.h"
 #include "cobalt/shell/browser/shell_web_contents_view_delegate_creator.h"
+#include "cobalt/shell/browser/vot_csp_url_loader_throttle.h"
 #include "cobalt/shell/common/shell_paths.h"
 #include "cobalt/shell/common/shell_switches.h"
 #include "cobalt/shell/common/url_constants.h"
@@ -290,6 +291,13 @@ ShellContentBrowserClient::CreateURLLoaderThrottles(
     FrameTreeNodeId frame_tree_node_id,
     std::optional<int64_t> navigation_id) {
   std::vector<std::unique_ptr<blink::URLLoaderThrottle>> result;
+#if BUILDFLAG(IS_ANDROIDTV)
+  // The injected VOT userscript talks to its own hosts, which YouTube's CSP
+  // would otherwise block. Extend the document CSP for those hosts only.
+  if (VotCspURLLoaderThrottle::IsApplicableRequest(request)) {
+    result.push_back(std::make_unique<VotCspURLLoaderThrottle>());
+  }
+#endif  // BUILDFLAG(IS_ANDROIDTV)
   return result;
 }
 
