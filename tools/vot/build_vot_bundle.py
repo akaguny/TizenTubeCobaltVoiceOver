@@ -218,6 +218,23 @@ def main() -> None:
         )
     body = body.replace(tv_selector_old, tv_selector_new)
 
+    # VOT ignores sites whose URL contains localhost/private hosts, to avoid
+    # treating direct video URLs as pages it can inject into. The TizenTube TV
+    # app passes a `http://localhost:8012/apps/YouTube` query parameter, which
+    # makes VOT skip every site and never create its overlay. Only the origin
+    # and path should decide whether the page is local.
+    local_url_old = "if(o.exec(window.location.href))return[];"
+    local_url_new = (
+        "if(o.exec(window.location.origin+window.location.pathname))return[];"
+    )
+    local_url_count = body.count(local_url_old)
+    if local_url_count != 1:
+        raise SystemExit(
+            "expected exactly one local-URL site guard in the upstream "
+            f"bundle, found {local_url_count}; update build_vot_bundle.py"
+        )
+    body = body.replace(local_url_old, local_url_new)
+
     out = (
         f"// Generated from VOT {version} + TV adapter\n"
         "(function(){\n"
