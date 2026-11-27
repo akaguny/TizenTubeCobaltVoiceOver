@@ -57,8 +57,12 @@ class VotNetHost : public js_injection::WebMessageHost {
                     const std::string& url_string,
                     const base::Value::Dict* headers,
                     const std::string* body,
+                    const std::string* body_base64,
+                    bool want_base64,
                     int timeout_ms);
-  void OnDownloadComplete(int id, std::optional<std::string> response_body);
+  void OnDownloadComplete(int id,
+                          bool want_base64,
+                          std::optional<std::string> response_body);
 
   void SendError(int id, const std::string& error);
   void SendReply(base::Value::Dict reply);

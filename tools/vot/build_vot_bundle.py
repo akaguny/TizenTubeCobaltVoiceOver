@@ -76,6 +76,19 @@ SHIM = r'''
     for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
     return out;
   }
+  function bytesToBase64(bytes){
+    let binary="";
+    const chunk=0x8000;
+    for(let i=0;i<bytes.length;i+=chunk){
+      binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+chunk));
+    }
+    return btoa(binary);
+  }
+  function toBytes(data){
+    if(data instanceof ArrayBuffer) return new Uint8Array(data);
+    if(ArrayBuffer.isView(data)) return new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
+    return null;
+  }
   function headerValue(headers,name){
     if(!headers) return "";
     const m=new RegExp("^"+name+":\\s*(.*)$","im").exec(headers);
@@ -99,11 +112,16 @@ SHIM = r'''
     const id=++netSeq;
     const headers={};
     if(o.headers) for(const k of Object.keys(o.headers)) headers[k]=String(o.headers[k]);
-    const req={id,method:String(o.method||"GET").toUpperCase(),url:String(o.url||""),headers,timeoutMs:Number(o.timeout)||30000};
+    const req={id,method:String(o.method||"GET").toUpperCase(),url:String(o.url||""),headers,timeoutMs:Number(o.timeout)||30000,
+      wantBase64:o.responseType==="arraybuffer"||o.responseType==="blob"};
     if(o.data!==undefined&&o.data!==null){
-      req.body=typeof o.data==="string"
-        ?o.data
-        :(o.data instanceof ArrayBuffer?new TextDecoder().decode(new Uint8Array(o.data)):String(o.data));
+      if(typeof o.data==="string"){
+        req.body=o.data;
+      }else{
+        const bytes=toBytes(o.data);
+        if(bytes) req.bodyBase64=bytesToBase64(bytes);
+        else req.body=String(o.data);
+      }
     }
     let done=false,timer=null;
     const cleanup=()=>{

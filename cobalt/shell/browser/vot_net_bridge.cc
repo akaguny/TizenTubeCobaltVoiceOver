@@ -127,10 +127,13 @@ void VotNetHost::OnPostMessage(
 
   const base::Value::Dict* headers = request->FindDict("headers");
   const std::string* body = request->FindString("body");
+  const std::string* body_base64 = request->FindString("bodyBase64");
+  bool want_base64 = request->FindBool("wantBase64").value_or(false);
   int timeout_ms = request->FindInt("timeoutMs").value_or(kDefaultTimeoutMs);
   timeout_ms = std::clamp(timeout_ms, 1000, kMaxTimeoutMs);
 
-  StartRequest(*id, method ? *method : "GET", *url, headers, body, timeout_ms);
+  StartRequest(*id, method ? *method : "GET", *url, headers, body, body_base64,
+               want_base64, timeout_ms);
 }
 
 void VotNetHost::StartRequest(int id,
@@ -138,6 +141,8 @@ void VotNetHost::StartRequest(int id,
                               const std::string& url_string,
                               const base::Value::Dict* headers,
                               const std::string* body,
+                              const std::string* body_base64,
+                              bool want_base64,
                               int timeout_ms) {
   GURL url(url_string);
   if (!url.is_valid()) {
@@ -197,13 +202,25 @@ void VotNetHost::StartRequest(int id,
             "Android TV."
         })");
 
+  std::optional<std::string> decoded_body;
+  if (body_base64) {
+    std::string decoded;
+    if (!base::Base64Decode(*body_base64, &decoded)) {
+      SendError(id, "invalid bodyBase64");
+      return;
+    }
+    decoded_body = std::move(decoded);
+  }
+
   auto loader = network::SimpleURLLoader::Create(std::move(resource_request),
                                                  traffic_annotation);
   // Non-2xx responses are still useful to the caller (VOT inspects status).
   loader->SetAllowHttpErrorResults(true);
   loader->SetTimeoutDuration(base::Milliseconds(timeout_ms));
-  if (body && !body->empty()) {
-    loader->AttachStringForUpload(*body, content_type);
+  const std::string* upload_body =
+      decoded_body ? &decoded_body.value() : body;
+  if (upload_body && !upload_body->empty()) {
+    loader->AttachStringForUpload(*upload_body, content_type);
   }
 
   network::SimpleURLLoader* loader_ptr = loader.get();
@@ -211,12 +228,13 @@ void VotNetHost::StartRequest(int id,
   loader_ptr->DownloadToString(
       url_loader_factory_.get(),
       base::BindOnce(&VotNetHost::OnDownloadComplete,
-                     weak_factory_.GetWeakPtr(), id),
+                     weak_factory_.GetWeakPtr(), id, want_base64),
       kMaxBodySize);
 }
 
 void VotNetHost::OnDownloadComplete(
     int id,
+    bool want_base64,
     std::optional<std::string> response_body) {
   auto it = loaders_.find(id);
   if (it == loaders_.end()) {
@@ -259,11 +277,16 @@ void VotNetHost::OnDownloadComplete(
   reply.Set("status", status);
   reply.Set("statusText", status_text);
   reply.Set("responseHeaders", response_headers);
+  if (want_base64) {
+    reply.Set("responseBase64", base::Base64Encode(*response_body));
+  }
   if (base::IsStringUTF8(*response_body)) {
     reply.Set("responseText", *response_body);
   } else {
     reply.Set("responseText", std::string());
-    reply.Set("responseBase64", base::Base64Encode(*response_body));
+    if (!want_base64) {
+      reply.Set("responseBase64", base::Base64Encode(*response_body));
+    }
   }
 
   loaders_.erase(it);
