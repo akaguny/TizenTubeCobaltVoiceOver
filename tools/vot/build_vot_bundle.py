@@ -437,6 +437,31 @@ def main() -> None:
         )
     body = body.replace(video_handler_old, video_handler_new)
 
+    # YouTube TV has no #movie_player, so VOT's YouTube adapter cannot read
+    # videoData and translates fail with "No video ID found". The watch hash
+    # always carries v=<id>; use it as the authoritative source on TV.
+    video_data_old = (
+        "async function WP(e){if(!e.videoData?.videoId||(GP(e)&&"
+        "(e.videoData=await e.getVideoData()),!e.videoData?.videoId))"
+        "throw new xw(`VOTNoVideoIDFound`);return e.videoData}"
+    )
+    video_data_new = (
+        "async function WP(e){if(/(^|\\.)youtube(-nocookie|kids)?\\.com$/i.test("
+        "location.hostname)){const m=/(?:[?&#]v=)([\\w-]{11})/.exec("
+        "location.hash+location.search);if(m&&e.videoData?.videoId!==m[1])"
+        "e.videoData={...(e.videoData||{}),videoId:m[1],isStream:false}}"
+        "if(!e.videoData?.videoId||(GP(e)&&(e.videoData=await e.getVideoData()),"
+        "!e.videoData?.videoId))throw new xw(`VOTNoVideoIDFound`);"
+        "return e.videoData}"
+    )
+    video_data_count = body.count(video_data_old)
+    if video_data_count != 1:
+        raise SystemExit(
+            "expected exactly one video-ID guard in the upstream bundle, "
+            f"found {video_data_count}; update build_vot_bundle.py"
+        )
+    body = body.replace(video_data_old, video_data_new)
+
     # VOT asks cloudflare-dns.com for the country (used for proxy heuristics).
     # That probe is unreachable on this device and only logs an error. The
     # result lives in a closure variable, not in GM storage, so seed it
