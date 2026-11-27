@@ -364,7 +364,7 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
         section[data-fullscreen-control-supported="true"] > div[data-playback-rate-setting-supported="true"] {
             pointer-events: auto !important;
         }
-    `),e===`skip`?IR(`Skipping bootstrap for non-runnable iframe`):($c(),IR(`Loading extension`,{mode:e}),e===`auth-eager`?await vl(`auth-page`,IR):IR(`Lazy bootstrap enabled; waiting for video detection`),Sl({videoObserver:jR,videosWrappers:MR,ensureRuntimeActivated:e=>vl(e,IR),getServicesCached:LR,findContainer:RR,createVideoHandler:(e,t,n)=>new AR(e,t,n)}),jR.enable())}async function BR(){if(PR.status===`booting`||PR.status===`booted`)IR(`bootstrap already initialized, skipping duplicate run`,{status:PR.status});else{PR.status=`booting`;try{await zR(),PR.status=`booted`}catch(e){PR.status=`failed`,PR.error=e,D.error(e),Gc(e,{source:`bootstrap`,operation:`bootstrapContentScript`})}}}return BR(),e.bootstrapContentScript=BR,e})({});
+    `),e===`skip`?IR(`Skipping bootstrap for non-runnable iframe`):($c(),IR(`Loading extension`,{mode:e}),e===`auth-eager`?await vl(`auth-page`,IR):IR(`Lazy bootstrap enabled; waiting for video detection`),Sl({videoObserver:jR,videosWrappers:MR,ensureRuntimeActivated:e=>vl(e,IR),getServicesCached:LR,findContainer:RR,createVideoHandler:(e,t,n)=>{const h=new AR(e,t,n);globalThis.__votVideoHandler=h;return h}}),jR.enable())}async function BR(){if(PR.status===`booting`||PR.status===`booted`)IR(`bootstrap already initialized, skipping duplicate run`,{status:PR.status});else{PR.status=`booting`;try{await zR(),PR.status=`booted`}catch(e){PR.status=`failed`,PR.error=e,D.error(e),Gc(e,{source:`bootstrap`,operation:`bootstrapContentScript`})}}}return BR(),e.bootstrapContentScript=BR,e})({});
 //# debugId=0fec621b-5550-45e2-86d0-8bb1bbcaa380
 
 
@@ -373,7 +373,8 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   const HOTKEY="KeyV";          // must match translationHotkey seeded above ("V")
   const HOTKEY_KEY="v";
   const BTN_ID="vot-tv-toggle";
-  let started=false,btnEl=null,statusTimer=null,lastEnter=0;
+  let started=false,btnEl=null,statusTimer=null,lastEnter=0,lastEnterUp=0;
+  globalThis.__votTv={lastEnter:0,lastTrigger:null,lastTriggerAt:0};
 
   function pressHotkey(){
     const opts={code:HOTKEY,key:HOTKEY_KEY,bubbles:true,cancelable:true,composed:true};
@@ -413,15 +414,28 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   }
 
   function triggerVot(){
+    // Preferred: drive VOT's own action directly. The button itself is often
+    // invisible/unclickable on TV, and its pointer handlers are unreliable.
+    const vh=globalThis.__votVideoHandler;
+    try{
+      if(vh?.uiManager?.votOverlayView?.isInitialized?.()){
+        vh.uiManager.handleTranslationBtnClick().catch(()=>{});
+        globalThis.__votTv.lastTrigger="api";
+        setTimeout(syncState,300);
+        return "api";
+      }
+    }catch(_){}
     const btn=findTranslateButton();
     if(btn){
       try{btn.focus({preventScroll:true})}catch(_){}
       dispatchPointer(btn,"pointerdown");
       dispatchPointer(btn,"pointerup");
+      globalThis.__votTv.lastTrigger="ui";
       setTimeout(syncState,300);
       return "ui";
     }
     pressHotkey();
+    globalThis.__votTv.lastTrigger="hotkey";
     return "hotkey";
   }
 
@@ -483,17 +497,31 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     btn.style.display=hasVideo?"block":"none";
   }
 
+  function fireToggle(){
+    const now=Date.now();
+    if(now-(globalThis.__votTv.lastTriggerAt||0)<1000) return;
+    globalThis.__votTv.lastTriggerAt=now;
+    triggerVot();
+  }
+
   // Double-press OK anywhere on the page is a fallback for remotes that cannot
   // move focus onto injected elements. YouTube toggles play/pause twice, which
-  // nets out to no change; the events are never cancelled here.
+  // nets out to no change; the events are never cancelled here. Both keydown
+  // and keyup are watched so that a capture handler cannot silence us.
+  const isOkKey=e=>e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13||e.key==="Enter";
   window.addEventListener("keydown",e=>{
-    if(e.repeat) return;
-    const isOk=e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13;
-    if(!isOk) return;
+    if(e.repeat||!isOkKey(e)) return;
     const now=Date.now();
-    if(now-lastEnter<600){lastEnter=0;triggerVot();}
+    globalThis.__votTv.lastEnter=now;
+    if(now-lastEnter<800&&now-lastEnter>30){lastEnter=0;fireToggle();}
     else lastEnter=now;
   },true);
+  document.addEventListener("keyup",e=>{
+    if(!isOkKey(e)) return;
+    const now=Date.now();
+    if(now-lastEnterUp<800&&now-lastEnterUp>30){lastEnterUp=0;fireToggle();}
+    else lastEnterUp=now;
+  },false);
 
   function boot(){
     if(started) return;
