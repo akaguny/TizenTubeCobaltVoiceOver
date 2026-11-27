@@ -140,12 +140,20 @@ SHIM = r'''
       (o.onabort||(()=>{}))({status:0,error:"abort",statusText:"abort"});
     }};
   }
+  // Cache hints are not CORS-safelisted. Sending them turns a simple request
+  // into a preflight, and the VOT backends answer OPTIONS with 405.
+  const PREFLIGHT_ONLY_HEADERS=new Set(["cache-control","pragma","user-agent","host","connection","content-length"]);
+  const isCrossOrigin=url=>{try{return new URL(url,location.href).origin!==location.origin}catch(_){return true}};
   function xhrRequest(o){
+    const url=String(o.url||"");
     const xhr=new XMLHttpRequest();
-    xhr.open(o.method||"GET",String(o.url||""),true);
+    xhr.open(o.method||"GET",url,true);
     if(o.responseType==="arraybuffer"||o.responseType==="blob") xhr.responseType=o.responseType;
     if(o.timeout) xhr.timeout=o.timeout;
-    if(o.headers) for(const h of Object.keys(o.headers)) { try{xhr.setRequestHeader(h,o.headers[h])}catch(_){} }
+    if(o.headers) for(const h of Object.keys(o.headers)) {
+      if(isCrossOrigin(url)&&PREFLIGHT_ONLY_HEADERS.has(String(h).toLowerCase())) continue;
+      try{xhr.setRequestHeader(h,o.headers[h])}catch(_){}
+    }
     xhr.onload=()=>{
       const binary=xhr.responseType==="arraybuffer"||xhr.responseType==="blob";
       const body=binary?xhr.response:xhr.responseText;
