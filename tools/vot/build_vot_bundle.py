@@ -121,15 +121,6 @@ SHIM = r'''
     if(o.headers) for(const k of Object.keys(o.headers)) headers[k]=String(o.headers[k]);
     const req={id,method:String(o.method||"GET").toUpperCase(),url:String(o.url||""),headers,timeoutMs:Number(o.timeout)||30000,
       wantBase64:o.responseType==="arraybuffer"||o.responseType==="blob"};
-    if(o.data!==undefined&&o.data!==null){
-      if(typeof o.data==="string"){
-        req.body=o.data;
-      }else{
-        const bytes=toBytes(o.data);
-        if(bytes) req.bodyBase64=bytesToBase64(bytes);
-        else req.body=String(o.data);
-      }
-    }
     let done=false,timer=null;
     const cleanup=()=>{
       if(timer){clearTimeout(timer);timer=null}
@@ -157,7 +148,27 @@ SHIM = r'''
     net.addEventListener("message",onMessage);
     // Safety net in case the browser side never answers.
     timer=setTimeout(()=>finish("timeout",{status:0,error:"timeout",statusText:"timeout"}),req.timeoutMs+5000);
-    try{net.postMessage(JSON.stringify(req))}catch(e){finish("error",{status:0,error:String(e)})}
+    const post=()=>{try{net.postMessage(JSON.stringify(req))}catch(e){finish("error",{status:0,error:String(e)})}};
+    if(typeof Blob!=="undefined"&&o.data instanceof Blob){
+      // VOT wraps protobuf payloads in a Blob; JSON.stringify would send
+      // "[object Blob]" and the backend answers 400. Read it as bytes.
+      o.data.arrayBuffer().then(buf=>{
+        if(done)return;
+        req.bodyBase64=bytesToBase64(new Uint8Array(buf));
+        post();
+      },e=>finish("error",{status:0,error:String(e)}));
+    }else{
+      if(o.data!==undefined&&o.data!==null){
+        if(typeof o.data==="string"){
+          req.body=o.data;
+        }else{
+          const bytes=toBytes(o.data);
+          if(bytes) req.bodyBase64=bytesToBase64(bytes);
+          else req.body=String(o.data);
+        }
+      }
+      post();
+    }
     return {abort:()=>{
       if(done)return;
       done=true;
