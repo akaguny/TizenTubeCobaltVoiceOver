@@ -1,7 +1,71 @@
-// Generated from VOT 1.12.10
-(function(){if(!/(^|\.)youtube(-nocookie|kids)?\.com$/i.test(location.hostname||""))return;
-/* TizenTube VOT GM compatibility layer. */
-(function(){const p="tizentube-vot:",k=x=>p+String(x),d=(x,f)=>{try{return x===null?f:JSON.parse(x)}catch(_){return f}};globalThis.GM_getValue=(x,f)=>d(localStorage.getItem(k(x)),f);globalThis.GM_setValue=(x,v)=>localStorage.setItem(k(x),JSON.stringify(v));globalThis.GM_deleteValue=x=>localStorage.removeItem(k(x));globalThis.GM_listValues=()=>Object.keys(localStorage).filter(x=>x.startsWith(p)).map(x=>x.slice(p.length));globalThis.GM_addStyle=css=>{const s=document.createElement("style");s.textContent=String(css||"");(document.head||document.documentElement).appendChild(s);return s};globalThis.GM_xmlhttpRequest=o=>{const c=new AbortController();fetch(String(o.url||""),{method:o.method||"GET",headers:o.headers,body:o.data,signal:c.signal}).then(async r=>{const b=await r.arrayBuffer(),x=new TextDecoder().decode(b);(o.onload||(()=>{}))({finalUrl:r.url,readyState:4,status:r.status,response:x,responseText:x})}).catch(e=>(o.onerror||(()=>{}))({status:0,error:String(e)}));return{abort:()=>c.abort()}};globalThis.GM={getValue:async(...a)=>GM_getValue(...a),setValue:async(...a)=>GM_setValue(...a),deleteValue:async(...a)=>GM_deleteValue(...a),listValues:async()=>GM_listValues(),getValues:async o=>Object.fromEntries(Object.entries(o||{}).map(([x,v])=>[x,GM_getValue(x,v)])),notification:x=>console.info("[VOT]",x),xmlHttpRequest:o=>new Promise((a,b)=>GM_xmlhttpRequest({...o,onload:a,onerror:b}))};globalThis.GM_fetch=(u,o)=>fetch(u,o);globalThis.GM_info={script:{name:"VOT Android TV",version:"1.12.10"},scriptHandler:"TizenTube Cobalt"};})();
+// Generated from VOT 1.12.10 + TV adapter
+(function(){
+if(!/(^|\.)youtube(-nocookie|kids)?\.com$/i.test(location.hostname||""))return;
+
+/* TizenTube VOT GM compatibility layer (TV). */
+(function(){
+  const PREFIX="tizentube-vot:";
+  const key=x=>PREFIX+String(x);
+  const parse=(raw,fallback)=>{try{return raw===null?fallback:JSON.parse(raw)}catch(_){return fallback}};
+  const store={
+    get:(k,d)=>parse(localStorage.getItem(key(k)),d),
+    set:(k,v)=>localStorage.setItem(key(k),JSON.stringify(v)),
+    del:k=>localStorage.removeItem(key(k)),
+    list:()=>Object.keys(localStorage).filter(k=>k.startsWith(PREFIX)).map(k=>k.slice(PREFIX.length)),
+  };
+  // Seed TV defaults before VOT boots (it reads settings from storage).
+  try{
+    if(store.get("tvDefaultsSeeded",false)!=="1.12.10"){
+      store.set("translationHotkey","V");
+      store.set("buttonPos","right");
+      store.set("autoHideButtonDelay",2000);
+      store.set("localeLangOverride","ru");
+      store.set("tvDefaultsSeeded","1.12.10");
+    }
+  }catch(_){}
+
+  globalThis.GM_getValue=(k,d)=>store.get(k,d);
+  globalThis.GM_setValue=(k,v)=>store.set(k,v);
+  globalThis.GM_deleteValue=k=>store.del(k);
+  globalThis.GM_listValues=()=>store.list();
+  globalThis.GM_addStyle=css=>{
+    const s=document.createElement("style");
+    s.textContent=String(css||"");
+    (document.head||document.documentElement).appendChild(s);
+    return s;
+  };
+  function xhrRequest(o){
+    const xhr=new XMLHttpRequest();
+    xhr.open(o.method||"GET",String(o.url||""),true);
+    if(o.responseType==="arraybuffer") xhr.responseType="arraybuffer";
+    if(o.timeout) xhr.timeout=o.timeout;
+    if(o.headers) for(const h of Object.keys(o.headers)) { try{xhr.setRequestHeader(h,o.headers[h])}catch(_){} }
+    xhr.onload=()=>{
+      const body=xhr.responseType==="arraybuffer"?xhr.response:xhr.responseText;
+      const res={finalUrl:xhr.responseURL,readyState:4,status:xhr.status,statusText:xhr.statusText,response:body,responseText:xhr.responseText};
+      (o.onload||(()=>{}))(res);
+      if(o.onreadystatechange) o.onreadystatechange(res);
+    };
+    xhr.onerror=()=>(o.onerror||(()=>{}))({status:0,error:"xhr error"});
+    xhr.ontimeout=()=>(o.ontimeout||o.onerror||(()=>{}))({status:0,error:"timeout"});
+    xhr.onabort=()=>(o.onabort||(()=>{}))({status:0,error:"abort"});
+    try{xhr.send(o.data===undefined?null:o.data)}catch(e){(o.onerror||(()=>{}))({status:0,error:String(e)})}
+    return {abort:()=>{try{xhr.abort()}catch(_){}}};
+  }
+  globalThis.GM_xmlhttpRequest=xhrRequest;
+  globalThis.GM_fetch=(u,o)=>fetch(u,o);
+  globalThis.GM={
+    getValue:async(...a)=>store.get(...a),
+    setValue:async(...a)=>store.set(...a),
+    deleteValue:async(...a)=>store.del(...a),
+    listValues:async()=>store.list(),
+    getValues:async o=>Object.fromEntries(Object.entries(o||{}).map(([k,v])=>[k,store.get(k,v)])),
+    notification:x=>console.info("[VOT]",x),
+    xmlHttpRequest:o=>new Promise((resolve,reject)=>xhrRequest({...o,onload:resolve,onerror:reject})),
+  };
+  globalThis.GM_info={script:{name:"VOT Android TV",version:"1.12.10"},scriptHandler:"TizenTube Cobalt"};
+})();
+
 
 (function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"0fec621b-5550-45e2-86d0-8bb1bbcaa380",l:281}}}catch(e){}})();
 
@@ -189,5 +253,87 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
         }
     `),e===`skip`?IR(`Skipping bootstrap for non-runnable iframe`):($c(),IR(`Loading extension`,{mode:e}),e===`auth-eager`?await vl(`auth-page`,IR):IR(`Lazy bootstrap enabled; waiting for video detection`),Sl({videoObserver:jR,videosWrappers:MR,ensureRuntimeActivated:e=>vl(e,IR),getServicesCached:LR,findContainer:RR,createVideoHandler:(e,t,n)=>new AR(e,t,n)}),jR.enable())}async function BR(){if(PR.status===`booting`||PR.status===`booted`)IR(`bootstrap already initialized, skipping duplicate run`,{status:PR.status});else{PR.status=`booting`;try{await zR(),PR.status=`booted`}catch(e){PR.status=`failed`,PR.error=e,D.error(e),Gc(e,{source:`bootstrap`,operation:`bootstrapContentScript`})}}}return BR(),e.bootstrapContentScript=BR,e})({});
 //# debugId=0fec621b-5550-45e2-86d0-8bb1bbcaa380
+
+
+/* VOT TV adapter: player button reachable with the remote (no mouse). */
+(function(){
+  const HOTKEY="KeyV";          // must match translationHotkey seeded above ("V")
+  const HOTKEY_KEY="v";
+  const BTN_ID="vot-tv-toggle";
+  let started=false;
+
+  function pressHotkey(){
+    const opts={code:HOTKEY,key:HOTKEY_KEY,bubbles:true,cancelable:true,composed:true};
+    document.dispatchEvent(new KeyboardEvent("keydown",opts));
+    setTimeout(()=>document.dispatchEvent(new KeyboardEvent("keyup",opts)),40);
+  }
+
+  function mount(){
+    const player=document.querySelector(".html5-video-player")||document.querySelector("video")?.parentElement;
+    if(!player) return false;
+    if(document.getElementById(BTN_ID)) return true;
+    const btn=document.createElement("div");
+    btn.id=BTN_ID;
+    btn.textContent="Озвучка VOT";
+    btn.setAttribute("role","button");
+    btn.setAttribute("tabindex","0");
+    btn.setAttribute("aria-label","Включить или выключить озвучку VOT");
+    btn.style.cssText=[
+      "position:fixed","right:48px","bottom:96px","z-index:2147483000",
+      "padding:10px 18px","border-radius:24px","font:600 20px/1.2 sans-serif",
+      "background:rgba(0,0,0,.65)","color:#fff","border:2px solid rgba(255,255,255,.35)",
+      "pointer-events:auto","user-select:none","transition:background .15s,border-color .15s",
+    ].join(";");
+    const onFocus=()=>{btn.style.borderColor="#fff";btn.style.background="rgba(200,40,40,.85)"};
+    const onBlur=()=>{btn.style.borderColor="rgba(255,255,255,.35)";btn.style.background="rgba(0,0,0,.65)"};
+    btn.addEventListener("focus",onFocus);
+    btn.addEventListener("blur",onBlur);
+    btn.addEventListener("click",pressHotkey);
+    btn.addEventListener("keydown",e=>{
+      if(e.code==="Enter"||e.code==="Space"||e.code==="NumpadEnter"){
+        e.preventDefault();e.stopPropagation();pressHotkey();
+      }
+    });
+    (player.parentElement||player).appendChild(btn);
+    syncVisibility(btn);
+    // Cheap: only react to media events, no polling.
+    for(const ev of ["play","pause","loadedmetadata","emptied","durationchange"]){
+      document.addEventListener(ev,e=>{
+        if(e.target&&e.target.tagName==="VIDEO") syncVisibility(btn);
+      },true);
+    }
+    return true;
+  }
+
+  function syncVisibility(btn){
+    const v=document.querySelector("video");
+    const hasVideo=!!v&&isFinite(v.duration)&&v.duration>0;
+    btn.style.display=hasVideo?"block":"none";
+  }
+
+  // Double-press OK anywhere on the page is a fallback for remotes that cannot
+  // move focus onto injected elements. YouTube toggles play/pause twice, which
+  // nets out to no change.
+  let lastEnter=0;
+  document.addEventListener("keydown",e=>{
+    if(e.code!=="Enter"&&e.code!=="NumpadEnter") return;
+    if(e.repeat) return;
+    const now=Date.now();
+    if(now-lastEnter<450){lastEnter=0;pressHotkey();return}
+    lastEnter=now;
+  },true);
+
+  function boot(){
+    if(started) return;
+    if(mount()){started=true;return}
+    const mo=new MutationObserver(()=>{if(mount()){mo.disconnect();started=true}});
+    mo.observe(document.documentElement,{childList:true,subtree:true});
+    setTimeout(()=>mo.disconnect(),60000);
+  }
+  if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",boot,{once:true});
+  else boot();
+  // YouTube TV swaps pages without a reload.
+  globalThis.addEventListener("yt-navigate-finish",()=>{started=false;boot()});
+})();
 
 })();
