@@ -38,6 +38,12 @@ constexpr std::string_view kExtraConnectSources =
     " https://cloudflare-dns.com https://*.toil.cc https://*.vtrans.eu.cc"
     " https://*.eu.cc";
 
+// VOT downloads the source audio through an embedded YouTube player
+// (web_mse_proxy). Cobalt's h5vcc-location-src on the TV page only allows
+// /tv paths, so the /embed iframe is refused before it can start.
+constexpr std::string_view kExtraLocationSources =
+    " https://www.youtube.com/embed https://www.youtube.com/embed/";
+
 bool IsYouTubeDocumentHost(const GURL& url) {
   const std::string_view host = url.host_piece();
   return host == "youtube.com" || base::EndsWith(host, ".youtube.com") ||
@@ -55,12 +61,12 @@ std::string_view DirectiveName(std::string_view directive) {
                                             : trimmed.substr(0, name_end);
 }
 
-// Appends the allowlist to the first connect-src directive of a single CSP
-// policy. When connect-src is absent, a connect-src directive mirroring the
-// policy's default-src is created so that the existing restrictions keep
-// applying. A policy that specifies neither directive does not restrict
-// connections at all, so it is left untouched: adding connect-src there would
-// make it stricter and break the page.
+// Appends the allowlists to the first connect-src and h5vcc-location-src
+// directives of a single CSP policy. When connect-src is absent, a connect-src
+// directive mirroring the policy's default-src is created so that the existing
+// restrictions keep applying. A policy that specifies neither directive does
+// not restrict connections at all, so it is left untouched: adding connect-src
+// there would make it stricter and break the page.
 std::string AddSourcesToPolicy(std::string_view policy) {
   const std::vector<std::string_view> directives = base::SplitStringPiece(
       policy, ";", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -81,13 +87,17 @@ std::string AddSourcesToPolicy(std::string_view policy) {
   std::vector<std::string> result;
   result.reserve(directives.size() + 1);
   bool extended = false;
+  bool extended_location = false;
   for (std::string_view directive : directives) {
     result.emplace_back(directive);
-    if (!extended &&
-        base::EqualsCaseInsensitiveASCII(DirectiveName(directive),
-                                         "connect-src")) {
+    const std::string_view name = DirectiveName(directive);
+    if (!extended && base::EqualsCaseInsensitiveASCII(name, "connect-src")) {
       result.back().append(kExtraConnectSources);
       extended = true;
+    } else if (!extended_location &&
+               base::EqualsCaseInsensitiveASCII(name, "h5vcc-location-src")) {
+      result.back().append(kExtraLocationSources);
+      extended_location = true;
     }
   }
 
