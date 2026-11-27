@@ -235,6 +235,24 @@ def main() -> None:
         )
     body = body.replace(local_url_old, local_url_new)
 
+    # VOT asks cloudflare-dns.com for the country (used for proxy heuristics).
+    # That probe is unreachable on this device and only logs an error. The
+    # result lives in a closure variable, not in GM storage, so seed it
+    # statically instead of issuing the request.
+    country_probe_old = (
+        "SR((await(await ws(`https://cloudflare-dns.com/cdn-cgi/trace`,"
+        "{timeout:7e3})).text()).split(`\n`).find(e=>e.startsWith(`loc=`))"
+        "?.slice(4,6).toUpperCase())"
+    )
+    country_probe_new = "SR(`RU`)"
+    country_probe_count = body.count(country_probe_old)
+    if country_probe_count != 1:
+        raise SystemExit(
+            "expected exactly one country probe in the upstream bundle, "
+            f"found {country_probe_count}; update build_vot_bundle.py"
+        )
+    body = body.replace(country_probe_old, country_probe_new)
+
     out = (
         f"// Generated from VOT {version} + TV adapter\n"
         "(function(){\n"

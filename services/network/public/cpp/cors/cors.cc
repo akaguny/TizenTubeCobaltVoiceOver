@@ -123,6 +123,43 @@ bool IsNoCorsSafelistedHeaderNameLowerCase(const std::string& lower_name) {
   return true;
 }
 
+// Whether |host| is |domain| or a subdomain of it, matching only on a label
+// boundary so that "eviltoil.cc" is not treated as "toil.cc".
+bool IsHostOrSubdomainOf(const std::string& host, std::string_view domain) {
+  return host == domain || base::EndsWith(host, "." + std::string(domain));
+}
+
+bool IsYouTubeVotInitiator(const url::Origin& origin) {
+  if (!origin.SchemeIs("https")) {
+    return false;
+  }
+  const std::string host = origin.host();
+  return IsHostOrSubdomainOf(host, "youtube.com") ||
+         IsHostOrSubdomainOf(host, "youtube-nocookie.com") ||
+         IsHostOrSubdomainOf(host, "youtubekids.com");
+}
+
+// Cobalt: the injected VOT userscript talks to third-party voice-over backends
+// that do not send CORS headers. Exempt exactly those backends, and only when
+// the request comes from a YouTube page.
+bool IsVotCorsExempt(const GURL& response_url, const url::Origin& origin) {
+  if (!IsYouTubeVotInitiator(origin)) {
+    return false;
+  }
+  if (!response_url.SchemeIs("https")) {
+    return false;
+  }
+  const std::string host = response_url.host();
+  static constexpr std::string_view kExemptDomains[] = {
+      "api.browser.yandex.ru", "toil.cc", "vtrans.eu.cc", "yandex.net"};
+  for (std::string_view domain : kExemptDomains) {
+    if (IsHostOrSubdomainOf(host, domain)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 namespace cors {
@@ -153,6 +190,11 @@ base::expected<void, CorsErrorStatus> CheckAccess(
     const std::optional<std::string>& allow_credentials_header,
     mojom::CredentialsMode credentials_mode,
     const url::Origin& origin) {
+  // Cobalt: the injected VOT userscript calls third-party voice-over backends
+  // that do not send CORS headers. Exempt them, but only for YouTube pages.
+  if (IsVotCorsExempt(response_url, origin))
+    return base::ok();
+
   if (allow_origin_header == kAsterisk) {
     // A wildcard Access-Control-Allow-Origin can not be used if credentials are
     // to be sent, even with Access-Control-Allow-Credentials set to true.
