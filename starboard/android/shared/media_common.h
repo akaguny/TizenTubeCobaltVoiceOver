@@ -58,6 +58,12 @@ inline const char* SupportedAudioCodecToMimeType(
   if (audio_codec == kSbMediaAudioCodecOpus) {
     return "audio/opus";
   }
+  // Yandex VOT serves the translated track as a bare .mp3. Without this
+  // mapping MediaIsAudioSupported() rejects MP3 and the demuxer reports
+  // DEMUXER_ERROR_NO_SUPPORTED_STREAMS, so the dub silently never plays.
+  if (audio_codec == kSbMediaAudioCodecMp3) {
+    return "audio/mpeg";
+  }
   return nullptr;
 }
 
