@@ -74,6 +74,13 @@ bool VideoConfig::operator!=(const VideoConfig& that) const {
 
 SbMediaAudioCodec GetAudioCodecFromString(const char* codec,
                                           const char* subtype) {
+  // A bare "audio/mpeg" (no codecs= parameter) is how a plain .mp3 file
+  // reaches the media stack; without this fallback the codec stays None and
+  // the demuxer answers DEMUXER_ERROR_NO_SUPPORTED_STREAMS.
+  if ((codec == nullptr || codec[0] == '\0') && subtype != nullptr &&
+      (strcmp(subtype, "mpeg") == 0 || strcmp(subtype, "mp3") == 0)) {
+    return kSbMediaAudioCodecMp3;
+  }
   const bool kCheckAc3Audio = true;
   if (strncmp(codec, "mp4a.40.", 8) == 0) {
     return kSbMediaAudioCodecAac;
