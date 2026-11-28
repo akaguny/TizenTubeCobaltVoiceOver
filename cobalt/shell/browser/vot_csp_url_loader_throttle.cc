@@ -36,7 +36,10 @@ namespace {
 constexpr std::string_view kExtraConnectSources =
     " https://api.browser.yandex.ru https://raw.githubusercontent.com"
     " https://cloudflare-dns.com https://*.toil.cc https://*.vtrans.eu.cc"
-    " https://*.eu.cc";
+    " https://*.eu.cc"
+    // VOT's AudioPlayer fetches the translated mp3 itself (blob → <audio>);
+    // a fetch to the S3/MDS host is a connect-src request, not media-src.
+    " https://*.yandex.net https://*.yandex.ru";
 
 // Yandex returns the translated audio as an mp3 on S3/MDS storage. The TV
 // page CSP only allows YouTube/Google media hosts, so the <audio> element is
