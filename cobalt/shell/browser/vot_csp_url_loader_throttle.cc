@@ -38,6 +38,12 @@ constexpr std::string_view kExtraConnectSources =
     " https://cloudflare-dns.com https://*.toil.cc https://*.vtrans.eu.cc"
     " https://*.eu.cc";
 
+// Yandex returns the translated audio as an mp3 on S3/MDS storage. The TV
+// page CSP only allows YouTube/Google media hosts, so the <audio> element is
+// refused with a media-src violation and VOT reports "no supported source".
+constexpr std::string_view kExtraMediaSources =
+    " https://*.yandex.net https://*.yandex.ru";
+
 // VOT downloads the source audio through an embedded YouTube player
 // (web_mse_proxy). Cobalt's h5vcc-location-src on the TV page only allows
 // /tv paths, so the /embed iframe is refused before it can start.
@@ -88,6 +94,7 @@ std::string AddSourcesToPolicy(std::string_view policy) {
   result.reserve(directives.size() + 1);
   bool extended = false;
   bool extended_location = false;
+  bool extended_media = false;
   for (std::string_view directive : directives) {
     result.emplace_back(directive);
     const std::string_view name = DirectiveName(directive);
@@ -98,6 +105,12 @@ std::string AddSourcesToPolicy(std::string_view policy) {
                base::EqualsCaseInsensitiveASCII(name, "h5vcc-location-src")) {
       result.back().append(kExtraLocationSources);
       extended_location = true;
+    } else if (!extended_media &&
+               base::EqualsCaseInsensitiveASCII(name, "media-src")) {
+      // Only extend an existing media-src: when it is absent the policy falls
+      // back to default-src, and adding a directive would make it stricter.
+      result.back().append(kExtraMediaSources);
+      extended_media = true;
     }
   }
 
