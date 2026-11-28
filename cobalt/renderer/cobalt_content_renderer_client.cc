@@ -115,6 +115,11 @@ std::string GetMimeFromAudioType(const ::media::AudioType& type) {
       return "audio/mp4; codecs=\"ec-3\"";
     case ::media::AudioCodec::kOpus:
       return "audio/webm; codecs=\"opus\"";
+    // Yandex VOT delivers the translated track as a bare .mp3. Without this
+    // case the mime is empty, IsDecoderSupportedAudioType() answers false and
+    // FFmpegDemuxer drops the only stream (DEMUXER_ERROR_NO_SUPPORTED_STREAMS).
+    case ::media::AudioCodec::kMP3:
+      return "audio/mpeg; codecs=\"mp3\"";
     // TODO(b/375232937): Support IAMF
     default:
       return "";
