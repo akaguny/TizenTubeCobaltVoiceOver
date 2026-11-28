@@ -60,6 +60,12 @@ exactly one hop in each direction, and only while the panel is actually visible:
 * `ArrowLeft` on "Субтитры" focuses the clone.
 * `ArrowRight` on the clone focuses "Субтитры".
 
+YouTube re-renders the panel when it opens and may replace the row that held the
+clone. A replaced row drops `hybridnavfocusable` and leaves the tile in a stale
+slot (seen on TCL BeyondTV: the tile stayed at the old x while "Субтитры" moved),
+so `ensurePlacement()` re-anchors the clone into the current CC row on every tick
+and `syncState()` re-asserts the focus attribute.
+
 All other arrow presses are left to the page, so panel and page navigation are
 untouched. The clone also sets `hybridnavfocusable="true"` and `tabindex="-1"` so
 it looks identical to its siblings, and paints its own focus ring on

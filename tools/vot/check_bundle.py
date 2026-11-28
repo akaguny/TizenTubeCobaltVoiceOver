@@ -80,6 +80,18 @@ for needle, label in [
     ("createVideoHandler", "createVideoHandler present"),
 ]:
     check(label, needle in text)
+# 11. panel re-anchor: YouTube rebuilds the row under the clone, which drops
+# hybridnavfocusable and leaves the tile in a stale slot (seen on TCL).
+check(
+    "re-anchors the clone when the panel row is rebuilt",
+    "function ensurePlacement()" in text
+    and "btnEl.parentElement!==cc.parentElement" in text
+    and "ensurePlacement();return true" in text,
+)
+check(
+    "hybridnavfocusable re-asserted with the state",
+    'setAttr(btnEl,"hybridnavfocusable","true")' in text,
+)
 # 10. generator is the source of truth
 check("adapter lives in the generator", "ADAPTER = r'''" in gen)
 check("bundle was produced by the generator", "Generated from VOT" in text[:200])

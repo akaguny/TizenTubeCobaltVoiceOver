@@ -499,8 +499,27 @@ ADAPTER = r'''
     return null;
   }
 
+  // YouTube rebuilds the panel rows (a tile can be replaced by a fresh row).
+  // The clone then stays in a stale row: it is painted far from «Субтитры» and
+  // the re-render drops hybridnavfocusable, so the D-pad bridge has nothing to
+  // focus. Re-anchor to the current CC tile's row on every tick — cheap when
+  // the parent already matches.
+  function ensurePlacement(){
+    if(!btnEl||!btnEl.isConnected) return false;
+    const cc=findCcButton();
+    if(!cc||!cc.parentElement) return false;
+    if(btnEl.parentElement!==cc.parentElement){
+      try{cc.parentElement.insertBefore(btnEl,cc)}catch(_){return false}
+    }
+    setAttr(btnEl,"role","button");
+    setAttr(btnEl,"hybridnavfocusable","true");
+    setAttr(btnEl,"tabindex","-1");
+    setAttr(btnEl,"aria-label","Озвучка");
+    return true;
+  }
+
   function mountNative(){
-    if(btnEl&&btnEl.isConnected) return true;
+    if(btnEl&&btnEl.isConnected){ensurePlacement();return true}
     const cc=findCcButton();
     if(!cc||!cc.parentElement) return false;
     const cluster=cc.parentElement;
@@ -591,6 +610,9 @@ ADAPTER = r'''
       }
       if(!glyph) decorate(btnEl);
       setAttr(btnEl,"aria-label","Озвучка");
+      // YouTube's re-render drops unknown attributes from the tile; the D-pad
+      // bridge relies on this one, so re-assert it with the state.
+      setAttr(btnEl,"hybridnavfocusable","true");
     }
     if(pillEl&&pillEl.isConnected){
       const t=s.on?"Озвучка: вкл":"Озвучка VOT";
