@@ -214,6 +214,14 @@ SbMediaSupportType CanPlayMimeAndKeySystem(const char* mime,
     // codecs.
     if (mime_type.subtype() == "mp4") {
       return kSbMediaSupportTypeMaybe;
+    }
+    // A bare "audio/mpeg" is a plain .mp3 URL (as Yandex VOT serves). Leaving
+    // it unsupported makes the player refuse the file before any demuxer runs.
+    if (mime_type.type() == "audio" &&
+        (mime_type.subtype() == "mpeg" || mime_type.subtype() == "mp3")) {
+      return MediaIsAudioSupported(kSbMediaAudioCodecMp3, &mime_type, 0)
+                 ? kSbMediaSupportTypeProbably
+                 : kSbMediaSupportTypeNotSupported;
     } else {
       return kSbMediaSupportTypeNotSupported;
     }
