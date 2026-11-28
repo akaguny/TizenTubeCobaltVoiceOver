@@ -68,6 +68,13 @@ std::optional<ParsedMimeInfo> ParsedMimeInfo::Create(
   }
 
   auto codecs = mime_type->GetCodecs();
+  // A bare "audio/mpeg" (a plain .mp3 URL, as served by Yandex VOT) carries no
+  // codecs= parameter; without this the loop below never runs, audio_info stays
+  // kSbMediaAudioCodecNone and the demuxer rejects the file.
+  if (codecs.empty() && mime_type->type() == "audio" &&
+      (mime_type->subtype() == "mpeg" || mime_type->subtype() == "mp3")) {
+    codecs.push_back("mp3");
+  }
   // We only support up to one audio codec and one video codec.
   if (codecs.size() > 2) {
     return std::nullopt;
