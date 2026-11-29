@@ -393,11 +393,23 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   const PILL_ID="vot-tv-toggle";// floating pill, debug only (?votbtn=legacy)
   const BTN_ATTR="data-vot-tv-button";
   const ICON_ATTR="data-vot-tv-icon";
+  const GLYPH_ATTR="data-vot-tv-glyph";
+  const TILE_PROP="__votTile";
   const LEGACY_PILL=/[?&]votbtn=legacy(?:&|=|$)/.test(location.search);
   // Material "volume_up" glyph: a neutral stand-in for "audio track".
   const ICON_PATH="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
   const SVG_NS="http://www.w3.org/2000/svg";
+  // Anchor priority inside the bottom control row. The clone always goes to
+  // the LEFT of the first matching button; the fallback appends it after the
+  // rightmost button of the play/pause row.
+  const ANCHOR_PRIORITIES=[
+    /субтитр|subtitles?|(^|\W)cc(\W|$)/i,
+    /настройк|settings/i,
+    /мини-плеер|miniplayer/i,
+  ];
+  const PLAY_PAUSE=/приостановить|воспроизвести|pause|play/i;
   let btnEl=null,pillEl=null,timer=null,lastEnter=0,lastEnterUp=0,lastActivate=0;
+  let currentAnchor=null,lastHref=location.href,domObserver=null;
 
   // A same-value setAttribute still emits a MutationRecord. Our own DOM
   // observer listens for childList only, but comparing first also keeps the
@@ -406,7 +418,9 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     if(el.getAttribute(name)===value) return;
     el.setAttribute(name,value);
   }
-  globalThis.__votTv={lastEnter:0,lastTrigger:null,lastTriggerAt:0,legacyPill:LEGACY_PILL,native:false,status:"none"};
+  globalThis.__votTv={lastEnter:0,lastTrigger:null,lastTriggerAt:0,legacyPill:LEGACY_PILL,
+    native:false,status:"none",playing:false,st:"none",anchor:null,
+    mountState:"idle",audio:{count:0,advancing:0}};
 
   function pressHotkey(){
     const opts={code:HOTKEY,key:HOTKEY_KEY,bubbles:true,cancelable:true,composed:true};
@@ -436,25 +450,39 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     return "none";
   }
 
-  // Second, independent "is it really on" signal: VOT plays a separate audio
-  // track element inside its shadow root while the dub is active. Status alone
-  // can lag behind reality. Require an actually advancing track, otherwise a
-  // leftover <audio> from a previous translation would report "on" forever.
-  function votAudioPlaying(){
+  // VOT's own `data-status` lies on builds without an mp3 decoder: it reports
+  // "success" while no dub is audible. Count only tracks whose `currentTime`
+  // advanced by at least 0.1 s over a >=400 ms window. A single nonzero
+  // `currentTime` or a paused leftover track is not enough.
+  function audioAdvancing(){
+    let count=0,advancing=0;
     for(const host of document.querySelectorAll("vot-shadow-host")){
       const root=host.shadowRoot;
       if(!root) continue;
-      const a=root.querySelector("audio");
-      if(a&&!a.paused&&!a.ended&&a.currentTime>0) return true;
+      for(const a of root.querySelectorAll("audio")){
+        count++;
+        if(a.paused||a.ended||a.readyState<2){a.__votAdv=null;continue}
+        const now=Date.now(),t=a.currentTime;
+        const prev=a.__votAdv;
+        if(!prev){a.__votAdv={t,ts:now};continue}
+        if(now-prev.ts<400) continue;
+        if(t-prev.t>=0.1) advancing++;
+        a.__votAdv={t,ts:now};
+      }
     }
-    return false;
+    return {count,advancing};
   }
 
   function stateNow(){
     const st=votStatus();
-    const playing=votAudioPlaying();
-    const on=st==="loading"||st==="success"||(st!=="error"&&playing);
-    return {st,on,playing};
+    const audio=audioAdvancing();
+    const playing=audio.advancing>0;
+    // `success` only with an audible, advancing track. VOT saying `success`
+    // without sound is downgraded to `error` (the mp3-decoder case).
+    const status=playing?"success":
+      st==="loading"?"loading":
+      (st==="error"||st==="success")?"error":"none";
+    return {st,playing,status,audio};
   }
 
   // VOT's translate button reacts to pointerup, not click (and click() does
@@ -503,7 +531,7 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   // Descendants keep their structural hooks (jsshadow/jsslot drive the
   // component stylesheet); only duplicate ids and stale aria wiring go.
   const DROP_DESC=["id","for","aria-controls","aria-owns","aria-activedescendant",
-    "aria-describedby","aria-labelledby","jsaction","jscontroller","jsdata"];
+    "aria-describedby","aria-labelledby","aria-label","jsaction","jscontroller","jsdata"];
   function strip(el,names){
     const all=names.slice();
     const attrs=el.attributes;
@@ -518,16 +546,27 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     for(const el of root.querySelectorAll("*")) strip(el,DROP_DESC);
   }
 
-  // Give the clone an audio glyph and the caption "Озвучка". Sibling buttons
-  // are icon-only 72x72 tiles, so text nodes are only rewritten when the
-  // source button actually had a caption; nothing is added to the layout.
-  // Rewriting the glyph on every tick would make it flicker, so bail out when
-  // the DOM already shows exactly our icon and caption.
+  // Give the clone our own audio glyph and the caption "Озвучка". The clone
+  // may come from ANY panel button (avatars included), so the icon node is
+  // fully emptied and rebuilt; no foreign glyph/logo may survive. If there is
+  // no icon node to rebuild, refuse to mount (better no button than a logo).
+  // Cobalt paints YouTube's native glyphs with an icon font pseudo-element,
+  // not an SVG child: a light <svg> placed inside yt-icon gets computed width
+  // 0 and drifts right/down. Keep the glyph next to yt-icon (in
+  // yt-button-graphic) and hide the icon node so its font glyph disappears.
+  function iconNode(el){
+    return el.querySelector("yt-icon")||el.querySelector("c3-icon");
+  }
+
+  function glyphIsMounted(el){
+    return !!el.querySelector("["+GLYPH_ATTR+"] svg path["+ICON_ATTR+'="volume_up"]');
+  }
+
   function alreadyDecorated(el){
-    const svg=el.querySelector("yt-icon svg");
-    if(!svg||svg.children.length!==1) return false;
-    const only=svg.firstElementChild;
-    if(!only||only.getAttribute(ICON_ATTR)!=="volume_up") return false;
+    if(!glyphIsMounted(el)) return false;
+    const icon=iconNode(el);
+    if(!icon||icon.style.display!=="none") return false;
+    if(el.querySelector("img,yt-img-shadow,yt-avatar-icon,yt-avatar-stack")) return false;
     // The page may re-render the caption without touching our glyph: the tile
     // must not read "Субтитры" again.
     const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null);
@@ -538,49 +577,46 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     return true;
   }
 
-  function glyphSvg(){
+  function glyphBox(){
+    const wrap=document.createElement("div");
+    wrap.setAttribute(GLYPH_ATTR,"1");
+    wrap.style.width="36px";
+    wrap.style.height="36px";
+    wrap.style.display="flex";
+    wrap.style.alignItems="center";
+    wrap.style.justifyContent="center";
     const svg=document.createElementNS(SVG_NS,"svg");
     svg.setAttribute("viewBox","0 0 24 24");
-    svg.setAttribute("focusable","false");
+    svg.setAttribute("width","36");
+    svg.setAttribute("height","36");
     svg.setAttribute("aria-hidden","true");
+    svg.setAttribute("focusable","false");
+    svg.style.display="block";
+    svg.style.width="36px";
+    svg.style.height="36px";
     const p=document.createElementNS(SVG_NS,"path");
     p.setAttribute("d",ICON_PATH);
     p.setAttribute("fill","currentColor");
     p.setAttribute(ICON_ATTR,"volume_up");
     svg.appendChild(p);
-    return svg;
+    wrap.appendChild(svg);
+    return wrap;
   }
 
   function decorate(el){
-    if(alreadyDecorated(el)) return true;
-    let iconOk=false;
-    for(const icon of el.querySelectorAll("yt-icon")){
-      const svg=icon.querySelector("svg");
-      try{
-        if(svg){
-          svg.setAttribute("viewBox","0 0 24 24");
-          while(svg.firstChild) svg.removeChild(svg.firstChild);
-          const p=document.createElementNS(SVG_NS,"path");
-          p.setAttribute("d",ICON_PATH);
-          p.setAttribute("fill","currentColor");
-          p.setAttribute(ICON_ATTR,"volume_up");
-          svg.appendChild(p);
-          iconOk=true;
-        }else{
-          const c3=icon.querySelector("c3-icon");
-          if(c3){c3.setAttribute("icon-name","volume_up");iconOk=true}
-        }
-      }catch(_){}
+    const icon=iconNode(el);
+    if(!icon) return false;
+    // A cloned avatar/caption button must never keep the channel logo.
+    for(const bad of el.querySelectorAll("img,yt-img-shadow,yt-avatar-icon,yt-avatar-stack")){
+      try{bad.remove()}catch(_){}
     }
-    if(!iconOk){
-      // Third markup variant: no <svg> at all. Put our own glyph inside the
-      // existing <yt-icon> so the tile keeps its native box and alignment.
-      const icon=el.querySelector("yt-icon");
-      if(icon){
-        try{icon.appendChild(glyphSvg());iconOk=true}catch(_){}
-      }
+    // The icon-font glyph must go; the visible glyph lives in yt-button-graphic.
+    try{icon.style.display="none"}catch(_){}
+    const graphic=icon.parentElement||el;
+    if(!el.querySelector("["+GLYPH_ATTR+"]")){
+      try{graphic.appendChild(glyphBox())}catch(_){return false}
     }
-    el.setAttribute(ICON_ATTR,iconOk?"volume_up":"cc_inherited");
+    el.setAttribute(ICON_ATTR,"volume_up");
     let labelOk=false;
     const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null);
     const nodes=[];
@@ -593,7 +629,7 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
       labelOk=true;
     }
     el.setAttribute("data-vot-tv-label",labelOk?"text":"aria-only");
-    return iconOk;
+    return true;
   }
 
   function activate(e){
@@ -608,7 +644,9 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     triggerVot();
   }
 
-  const isActivateKey=e=>e.code==="Enter"||e.code==="NumpadEnter"||e.code==="Space"||
+  const isActivateKey=e=>
+    e.key==="Enter"||e.key===" "||e.key==="Spacebar"||
+    e.code==="Enter"||e.code==="NumpadEnter"||e.code==="Space"||
     e.keyCode===13||e.keyCode===32;
 
   // YouTube draws the focus ring itself for its own controls; a clone is not
@@ -639,52 +677,219 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     },true);
   }
 
-  function findCcButton(){
-    const nodes=document.querySelectorAll('yt-button-container[role="button"],yt-button-container[hybridnavfocusable="true"]');
-    for(const el of nodes){
-      // Never match our own clone (it carries the CC classes by design).
-      if(el.hasAttribute(BTN_ATTR)) continue;
-      const label=(el.getAttribute("aria-label")||"")+" "+(el.textContent||"");
-      if(/субтитр|subtitles?|cc\b/i.test(label)) return el;
+  function labelOf(el){
+    if(!el) return "";
+    const own=el.getAttribute&&el.getAttribute("aria-label");
+    if(own&&own.trim()) return own.trim();
+    const inner=el.querySelector&&el.querySelector("[aria-label]");
+    if(inner){
+      const v=inner.getAttribute("aria-label")||"";
+      if(v.trim()) return v.trim();
     }
-    // Fallback from the CDP snapshot: the right-hand cluster is
-    // `.IyOmLc.jwtBef.RRVukb` and its first button is "Субтитры".
-    const cluster=document.querySelector(".IyOmLc.jwtBef,.jwtBef.RRVukb,.IyOmLc.RRVukb");
-    if(cluster){
-      const kids=cluster.querySelectorAll("yt-button-container");
-      for(const k of kids){if(!k.hasAttribute(BTN_ATTR)) return k}
-    }
-    return null;
+    return (el.textContent||"").replace(/\s+/g," ").trim();
   }
 
-  // YouTube rebuilds the panel rows (a tile can be replaced by a fresh row).
-  // The clone then stays in a stale row: it is painted far from «Субтитры» and
-  // the re-render drops hybridnavfocusable, so the D-pad bridge has nothing to
-  // focus. Re-anchor to the current CC tile's row on every tick — cheap when
-  // the parent already matches.
+  function viewportWidth(){
+    return window.innerWidth||document.documentElement.clientWidth||0;
+  }
+
+  function viewportHeight(){
+    return window.innerHeight||document.documentElement.clientHeight||0;
+  }
+
+  // The left group ("Канал", "Подписаться", avatar) is not transport control.
+  // A panel candidate is visible, its centre sits right of that group
+  // (vw*0.35) and it lives in the lower half of the screen (vh*0.5), which
+  // rules out top bars. Play/pause is NOT required: on the measured Xiaomi
+  // panel its centre is exactly vw/2, so a "right half" test dropped it.
+  function anchorCandidate(el){
+    if(!el||el[TILE_PROP]===true||el.hasAttribute(BTN_ATTR)) return false;
+    const r=el.getBoundingClientRect();
+    if(!(r.width>0&&r.height>0)) return false;
+    const vw=viewportWidth(),vh=viewportHeight();
+    return vw>0&&vh>0&&(r.left+r.width/2)>vw*0.35&&r.top>=vh*0.5;
+  }
+
+  // A yt-button-container is nested inside YouTube's own single-renderer
+  // wrappers (YTLR-*-BUTTON > YTLR-*-BUTTON-RENDERER > YT-ICON-BUTTON). Those
+  // wrappers are one slot in the panel row; inserting next to the container
+  // instead put our clone INSIDE yt-icon-button, where YouTube's renderer
+  // treated it as its own child and stripped our marker. Climb the chain of
+  // single-child parents to the element that actually sits in the row.
+  function anchorSlot(el){
+    let slot=el;
+    while(slot.parentElement&&slot.parentElement!==document.body&&
+          slot.parentElement!==document.documentElement&&
+          slot.parentElement.children.length===1&&
+          slot.parentElement.firstElementChild===slot) slot=slot.parentElement;
+    return slot;
+  }
+
+  function rowFromSlot(slot){
+    return slot&&slot.parentElement;
+  }
+
+  function candidates(scope){
+    const out=[];
+    if(!scope) return out;
+    for(const el of scope.querySelectorAll("yt-button-container")){
+      if(anchorCandidate(el)) out.push(el);
+    }
+    return out;
+  }
+
+  // Fixed priority by aria-label, then "after the rightmost tile". The row is
+  // picked with play/pause as a hint when it exists, but never required: if no
+  // play/pause is found the row with the most candidates is used. A screen
+  // with no candidate at all is the only "no anchor" case.
+  function findAnchor(){
+    const allCands=candidates(document);
+    if(!allCands.length) return null;
+    let hintRow=null;
+    for(const el of allCands){
+      if(PLAY_PAUSE.test(labelOf(el))){hintRow=rowFromSlot(anchorSlot(el));break}
+    }
+    let rowCands=hintRow?candidates(hintRow):[];
+    if(!rowCands.length){
+      const byRow=new Map();
+      for(const el of allCands){
+        const row=rowFromSlot(anchorSlot(el));
+        if(!row) continue;
+        const list=byRow.get(row)||[];
+        list.push(el);
+        byRow.set(row,list);
+      }
+      for(const list of byRow.values()){
+        if(!rowCands||list.length>rowCands.length) rowCands=list;
+      }
+    }
+    for(const re of ANCHOR_PRIORITIES){
+      for(const el of rowCands){
+        if(re.test(labelOf(el))) return {el,mode:"before"};
+      }
+      for(const el of allCands){
+        if(re.test(labelOf(el))) return {el,mode:"before"};
+      }
+    }
+    const list=rowCands.length?rowCands:allCands;
+    let last=list[0];
+    for(const el of list){
+      if(el.getBoundingClientRect().left>=last.getBoundingClientRect().left) last=el;
+    }
+    return {el:last,mode:"after"};
+  }
+
+  // Cobalt's yt-button-container re-render drops data-* attributes, so a probe
+  // can momentarily see zero [data-vot-tv-button] nodes. The JS property
+  // survives re-renders and is the authoritative "this is ours" marker.
+  function ourTiles(){
+    const out=[];
+    for(const el of document.querySelectorAll("yt-button-container")){
+      if(el[TILE_PROP]===true||el.hasAttribute(BTN_ATTR)) out.push(el);
+    }
+    return out;
+  }
+
+  function removeClone(){
+    for(const n of ourTiles()){
+      if(n!==btnEl) n.remove();
+    }
+    if(btnEl&&btnEl.isConnected){try{btnEl.remove()}catch(_){}}
+    btnEl=null;
+    currentAnchor=null;
+    globalThis.__votTv.native=false;
+    globalThis.__votTv.anchor=null;
+  }
+
+  function enforceTileSize(el){
+    const parent=el.parentElement;
+    if(!parent) return;
+    const r=el.getBoundingClientRect();
+    if(!(r.width>0&&r.height>0)) return;
+    let ref=null;
+    for(const s of parent.querySelectorAll("yt-button-container")){
+      if(s===el||s[TILE_PROP]===true||s.hasAttribute(BTN_ATTR)) continue;
+      const rr=s.getBoundingClientRect();
+      if(rr.width>0&&rr.height>0){ref=rr;break}
+    }
+    if(!ref) return;
+    try{
+      if(Math.abs(r.width-ref.width)>2) el.style.width=ref.width+"px";
+      if(Math.abs(r.height-ref.height)>2) el.style.height=ref.height+"px";
+    }catch(_){}
+  }
+
+  function put(el,info){
+    const slot=info.el&&anchorSlot(info.el);
+    const row=rowFromSlot(slot);
+    if(!row) return false;
+    try{
+      if(info.mode==="after") row.insertBefore(el,slot.nextSibling);
+      else row.insertBefore(el,slot);
+      return true;
+    }catch(_){return false}
+  }
+
+  // YouTube rebuilds the panel row on every show/hide. The clone then sits in
+  // a stale container and the re-render drops hybridnavfocusable. Re-place it
+  // against the current anchor on every tick; no anchor means no clone in DOM.
   function ensurePlacement(){
     if(!btnEl||!btnEl.isConnected) return false;
-    const cc=findCcButton();
-    if(!cc||!cc.parentElement) return false;
-    if(btnEl.parentElement!==cc.parentElement){
-      try{cc.parentElement.insertBefore(btnEl,cc)}catch(_){return false}
+    const info=findAnchor();
+    if(!info){
+      try{btnEl.remove()}catch(_){}
+      currentAnchor=null;
+      globalThis.__votTv.mountState="no-anchor";
+      globalThis.__votTv.anchor=null;
+      return false;
     }
+    const anchor=info.el,slot=anchorSlot(anchor),row=rowFromSlot(slot);
+    let ok=false;
+    if(row&&btnEl.parentElement===row){
+      ok=info.mode==="after"?btnEl.previousElementSibling===slot:
+        btnEl.nextElementSibling===slot;
+    }
+    if(!ok&&!put(btnEl,info)){
+      try{btnEl.remove()}catch(_){}
+      currentAnchor=null;
+      globalThis.__votTv.mountState="no-anchor";
+      globalThis.__votTv.anchor=null;
+      return false;
+    }
+    currentAnchor=anchor;
+    btnEl[TILE_PROP]=true;
     setAttr(btnEl,"role","button");
     setAttr(btnEl,"hybridnavfocusable","true");
     setAttr(btnEl,"tabindex","-1");
     setAttr(btnEl,"aria-label","Озвучка");
+    // A yt-button-container re-render drops unknown data-* attributes; without
+    // the marker the tile would be mistaken for an anchor and the OK/LEFT
+    // handlers (which look the marker up from the event target) would stop
+    // matching. Re-assert it with the rest of our attributes.
+    setAttr(btnEl,BTN_ATTR,"1");
+    enforceTileSize(btnEl);
+    globalThis.__votTv.mountState="mounted";
+    globalThis.__votTv.anchor=labelOf(anchor);
     return true;
   }
 
   function mountNative(){
-    if(btnEl&&btnEl.isConnected){ensurePlacement();return true}
-    const cc=findCcButton();
-    if(!cc||!cc.parentElement) return false;
-    const cluster=cc.parentElement;
-    let el=cluster.querySelector("["+BTN_ATTR+"]");
+    // Exactly one instance: any extra clone is a leftover from an old row.
+    for(const n of ourTiles()){
+      if(n!==btnEl) n.remove();
+    }
+    const info=findAnchor();
+    if(!info){
+      if(btnEl&&btnEl.isConnected){try{btnEl.remove()}catch(_){}}
+      globalThis.__votTv.mountState="no-anchor";
+      globalThis.__votTv.anchor=null;
+      return false;
+    }
+    let el=btnEl;
     if(!el){
-      el=cc.cloneNode(true);
+      el=info.el.cloneNode(true);
       el.__votBound=false;
+      el[TILE_PROP]=true;
       // cloneNode(true) drops listeners; sanitize() drops the declarative ones.
       sanitize(el);
       el.setAttribute(BTN_ATTR,"1");
@@ -693,16 +898,35 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
       el.setAttribute("aria-pressed","false");
       el.setAttribute("hybridnavfocusable","true");
       el.setAttribute("tabindex","-1");
-      cluster.insertBefore(el,cc);
     }
     btnEl=el;
+    if(!put(el,info)){
+      try{el.remove()}catch(_){}
+      btnEl=null;
+      currentAnchor=null;
+      globalThis.__votTv.mountState="no-anchor";
+      globalThis.__votTv.anchor=null;
+      return false;
+    }
+    if(!decorate(el)){
+      // A tile with a foreign glyph (avatar/logo) must not be shown.
+      try{el.remove()}catch(_){}
+      btnEl=null;
+      currentAnchor=null;
+      globalThis.__votTv.mountState="no-icon";
+      globalThis.__votTv.anchor=null;
+      return false;
+    }
+    currentAnchor=info.el;
     bind(el);
-    decorate(el);
+    enforceTileSize(el);
+    globalThis.__votTv.mountState="mounted";
+    globalThis.__votTv.anchor=labelOf(info.el);
     syncState();
     // A custom element re-upgrades after insertion and may re-render its own
     // template, wiping the swapped glyph. Re-apply once the dust settles.
-    setTimeout(()=>{try{decorate(el);syncState()}catch(_){}},250);
-    setTimeout(()=>{try{decorate(el);syncState()}catch(_){}},1000);
+    setTimeout(()=>{if(btnEl===el){try{decorate(el);syncState()}catch(_){}}},250);
+    setTimeout(()=>{if(btnEl===el){try{decorate(el);syncState()}catch(_){}}},1000);
     return true;
   }
 
@@ -756,30 +980,37 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   function syncState(){
     const s=stateNow();
     if(btnEl&&btnEl.isConnected){
-      setAttr(btnEl,"aria-pressed",s.on?"true":"false");
-      setAttr(btnEl,"data-vot-status",s.st);
-      setAttr(btnEl,"title","Озвучка VOT: "+(s.st==="loading"?"перевод…":
-        s.on?"включена":s.st==="error"?"ошибка":"выключена"));
-      const glyph=btnEl.querySelector("["+ICON_ATTR+"]");
-      const icon=btnEl.querySelector("yt-icon")||glyph&&glyph.closest("yt-icon");
-      if(icon){
+      setAttr(btnEl,"data-vot-status",s.status);
+      setAttr(btnEl,"aria-pressed",s.playing?"true":"false");
+      setAttr(btnEl,"title","Озвучка VOT: "+
+        (s.status==="success"?"включена":
+         s.status==="loading"?"перевод…":
+         s.status==="error"?"звук недоступен":"выключена"));
+      const glyph=btnEl.querySelector("["+GLYPH_ATTR+"]");
+      if(glyph){
         // CSSOM write: the page CSP rejects a style attribute on TV.
-        try{icon.style.color=s.st==="error"?"#ff8a80":s.on?"#ff5252":""}catch(_){}
+        try{glyph.style.color=s.playing?"#ff5252":s.status==="error"?"#ff8a80":""}catch(_){}
       }
-      if(!glyph) decorate(btnEl);
+      if(!alreadyDecorated(btnEl)) decorate(btnEl);
+      btnEl[TILE_PROP]=true;
       setAttr(btnEl,"aria-label","Озвучка");
       // YouTube's re-render drops unknown attributes from the tile; the D-pad
       // bridge relies on this one, so re-assert it with the state.
       setAttr(btnEl,"hybridnavfocusable","true");
+      setAttr(btnEl,BTN_ATTR,"1");
     }
     if(pillEl&&pillEl.isConnected){
-      const t=s.on?"Озвучка: вкл":"Озвучка VOT";
+      const t=s.playing?"Озвучка: вкл":"Озвучка VOT";
       if(pillEl.textContent!==t) pillEl.textContent=t;
-      setAttr(pillEl,"data-vot-status",s.st);
-      pillEl.style.borderColor=s.on?"#ff5252":"rgba(255,255,255,.35)";
+      setAttr(pillEl,"data-vot-status",s.status);
+      pillEl.style.borderColor=s.playing?"#ff5252":"rgba(255,255,255,.35)";
     }
-    globalThis.__votTv.status=s.st;
-    globalThis.__votTv.native=!!(btnEl&&btnEl.isConnected);
+    const g=globalThis.__votTv;
+    g.status=s.status;
+    g.playing=s.playing;
+    g.st=s.st;
+    g.audio={count:s.audio.count,advancing:s.audio.advancing};
+    g.native=!!(btnEl&&btnEl.isConnected);
   }
 
   // React to VOT's own state changes instead of waiting for the next tick.
@@ -806,15 +1037,38 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   }
 
   function tick(){
+    // SPA navigation can swap the watch page without yt-navigate-finish.
+    if(!LEGACY_PILL&&location.href!==lastHref){
+      lastHref=location.href;
+      removeClone();
+    }
+    // Exactly one instance, even if a stale row kept an extra clone.
+    const clones=ourTiles();
+    if(clones.length>1){
+      for(const n of clones){if(n!==btnEl) n.remove()}
+    }
     watchVot();
     if(LEGACY_PILL){
-      if(!mountPill()) return;
-    }else{
-      if(!mountNative()) return;
+      if(!mountPill()){syncState();return}
+    }else if(btnEl&&btnEl.isConnected){
+      // A re-rendered clone is still ours even though its data-* attributes
+      // were dropped: restore the marker instead of creating a second node.
+      if(!btnEl.hasAttribute(BTN_ATTR)) setAttr(btnEl,BTN_ATTR,"1");
+      if(!ensurePlacement()){syncState();return}
       // YouTube may re-render the tile's internals (caption, glyph) without
-      // replacing the node, so re-assert our look; decorate() is a no-op when
-      // the DOM already matches.
-      if(!alreadyDecorated(btnEl)) decorate(btnEl);
+      // replacing the node, so re-assert our look.
+      if(!alreadyDecorated(btnEl)&&!decorate(btnEl)){
+        try{btnEl.remove()}catch(_){}
+        btnEl=null;
+        currentAnchor=null;
+        globalThis.__votTv.mountState="no-icon";
+        globalThis.__votTv.anchor=null;
+        syncState();
+        return;
+      }
+    }else if(!mountNative()){
+      syncState();
+      return;
     }
     syncState();
   }
@@ -826,7 +1080,7 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     const now=Date.now();
     if(now-(globalThis.__votTv.lastTriggerAt||0)<1000) return;
     globalThis.__votTv.lastTriggerAt=now;
-    if(!LEGACY_PILL&&!btnEl){mountNative()}
+    if(!LEGACY_PILL&&!(btnEl&&btnEl.isConnected)){mountNative()}
     triggerVot();
   }
 
@@ -840,10 +1094,12 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   // be visible but unreachable. Bridge exactly one hop on each side: LEFT from
   // "Субтитры" enters our button, RIGHT returns to it. Everything else is left
   // to the page.
+  // On this TV e.code is empty for the D-pad and keyCode is missing from the
+  // first event of a pair, so e.key is the only reliable direction source.
   const arrowDir=e=>{
-    const c=e.code;
-    if(c==="ArrowLeft"||e.keyCode===37) return "left";
-    if(c==="ArrowRight"||e.keyCode===39) return "right";
+    const k=e.key||"",c=e.code||"";
+    if(k==="ArrowLeft"||c==="ArrowLeft"||e.keyCode===37) return "left";
+    if(k==="ArrowRight"||c==="ArrowRight"||e.keyCode===39) return "right";
     return "";
   };
   // Only bridge while the panel is actually on screen: YouTube hides it with
@@ -865,36 +1121,50 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
     }
     return true;
   }
+  function swallow(e){
+    if(e.preventDefault)e.preventDefault();
+    if(e.stopImmediatePropagation)e.stopImmediatePropagation();
+    else if(e.stopPropagation)e.stopPropagation();
+  }
   function bridgeFocus(e){
-    if(!panelReady()) return;
     const dir=arrowDir(e);
     if(!dir) return;
-    const t=e.target;
-    const onOurs=!!(t&&(t===btnEl||(t.closest&&t.closest("["+BTN_ATTR+"]")===btnEl)));
-    const cc=findCcButton();
-    if(onOurs&&dir==="right"&&cc){
-      if(e.preventDefault)e.preventDefault();
-      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
-      else if(e.stopPropagation)e.stopPropagation();
+    if(!panelReady()) return;
+    // Use the anchor we actually mounted against ("Субтитры" is not always in
+    // the panel): the bridge must work for "Настройки"/"Мини-плеер" too.
+    const cc=currentAnchor&&currentAnchor.isConnected?currentAnchor:null;
+    if(!cc) return;
+    // e.target is often YTLR-WATCH-DEFAULT / YTLR-PROGRESS-BAR even while DOM
+    // focus sits on the panel button, so drive the bridge from activeElement.
+    const ours=!!focusNode();
+    const focusedCc=document.activeElement===cc||
+      (document.activeElement&&document.activeElement.closest&&
+       document.activeElement.closest("yt-button-container")===cc);
+    if(ours&&dir==="right"){
+      swallow(e);
       try{cc.focus({preventScroll:true})}catch(_){}
       paintFocus(btnEl,false);
       return;
     }
-    if(!onOurs&&dir==="left"&&cc&&(t===cc||(t.closest&&t.closest("yt-button-container")===cc))){
-      if(e.preventDefault)e.preventDefault();
-      if(e.stopImmediatePropagation)e.stopImmediatePropagation();
-      else if(e.stopPropagation)e.stopPropagation();
+    if(!ours&&focusedCc&&dir==="left"){
+      swallow(e);
       try{btnEl.focus({preventScroll:true})}catch(_){}
     }
   }
   window.addEventListener("keydown",bridgeFocus,true);
-  // Deliberately target-based only. DOM focus can linger on the clone after
-  // the TV focus engine has moved elsewhere (it does not always blur), and
-  // swallowing every OK key from then on would break play/pause.
-  const isOurs=e=>{
-    const t=e.target;
-    return !!(t&&t.closest&&(t.closest("["+BTN_ATTR+"]")||t.closest("#"+PILL_ID)));
-  };
+  // The JS property survives a re-render, the data-* attribute does not, so
+  // the property is the primary marker and the attribute is compatibility.
+  function focusNode(){
+    const a=document.activeElement;
+    if(!a) return null;
+    if(a.__votTile) return a;
+    if(a.closest&&a.closest("[data-vot-tv-button]")) return a;
+    return null;
+  }
+  function isOurs(e){
+    return !!(focusNode()||(e&&e.target&&e.target.closest&&
+      (e.target.closest("[data-vot-tv-button]")||e.target.closest("#"+PILL_ID))));
+  }
 
   // The player listens for OK on `document` in the capture phase (play/pause),
   // which runs before any listener on our own button. Grab the key at `window`
@@ -937,14 +1207,16 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   // and remount on the first mutation that mentions a button container.
   let domTimer=null,lastDomTick=0;
   function observeDom(){
+    if(domObserver) return;
     try{
-      new MutationObserver(()=>{
+      domObserver=new MutationObserver(()=>{
         if(domTimer) return;
         const wait=Math.max(0,500-(Date.now()-lastDomTick));
         domTimer=setTimeout(()=>{domTimer=null;lastDomTick=Date.now();try{tick()}catch(_){}},wait);
-      }).observe(document.documentElement,{childList:true,subtree:true});
+      });
+      domObserver.observe(document.documentElement,{childList:true,subtree:true});
       // No `attributes:true`: our own state writes would feed the observer.
-    }catch(_){}
+    }catch(_){domObserver=null}
   }
 
   function boot(){tick();ensureTimer();observeDom()}
@@ -952,7 +1224,8 @@ var vot=(function(e){Object.defineProperty(e,Symbol.toStringTag,{value:`Module`}
   else boot();
   // YouTube TV swaps pages without a reload.
   globalThis.addEventListener("yt-navigate-finish",()=>{
-    if(!LEGACY_PILL) btnEl=null;
+    lastHref=location.href;
+    if(!LEGACY_PILL) removeClone();
     boot();
   });
 })();

@@ -34,20 +34,52 @@ keyboard hotkey. None of that works on a TV remote, so `ADAPTER` in
 
 ### A native-looking "Озвучка" button in the player panel
 
-The button is a `cloneNode(true)` of the panel's own "Субтитры" button, so it
-inherits the panel's layout, styling, and show/hide behaviour for free.
+The button is a `cloneNode(true)` of a real player-panel button, so it inherits
+the panel's layout, styling, and show/hide behaviour for free. Its anchor is the
+first match by priority (trimmed, case-insensitive `aria-label`):
 
-* It is inserted **before** "Субтитры", i.e. left of it and before "Настройки",
-  so the panel row ends up `Озвучка | Субтитры | Настройки`.
+1. "Субтитры" / "Subtitles" (`/субтитр|subtitles?|(^|\W)cc(\W|$)/i`),
+2. "Настройки" / "Settings",
+3. "Мини-плеер" / "Miniplayer",
+4. otherwise the clone is inserted **after** the rightmost tile of the candidate
+   row (play/pause, when present, only hints which row that is).
+
+An anchor must be visible (`width>0 && height>0`), its centre must be right of
+the left group (further than `vw*0.35`), and its top must be in the lower half
+of the screen (`top>=vh*0.5`), so the left group ("Канал", "Подписаться", channel
+avatar) and top bars are never eligible. Play/pause is **not** required: on the
+Xiaomi panel its centre is exactly `vw/2`, which defeated the earlier "right
+half" test. The row is picked with play/pause as a hint when present, otherwise
+the row holding the most candidates wins; only a screen with no candidate at all
+is "no anchor" (`__votTv.mountState="no-anchor"`) and the next tick retries. A
+button in the left group is worse than no button. There is never more than one
+`[data-vot-tv-button]` node: extra copies are removed and the same node is
+re-inserted beside the current anchor slot on every tick.
+
+The anchor `yt-button-container` is nested in YouTube's single-renderer wrappers
+(`YTLR-*-BUTTON > YTLR-*-BUTTON-RENDERER > YT-ICON-BUTTON`). Inserting next to the
+container put the clone *inside* `yt-icon-button`, where YouTube's renderer
+treated it as its own child, resized it to 96×96 and stripped
+`data-vot-tv-button`. `anchorSlot()` climbs that chain of single-child parents,
+and the clone is inserted into the panel row as a sibling of the outer slot
+(before "Субтитры", or after it for the fallback), so it inherits the native
+72×72 tile.
+
 * `id`, `jsaction`, `jscontroller`, `jsdata` and every `data-*` hook are stripped
   from the clone. `cloneNode` never copies listeners, but leaving the declarative
   ones in place would let the page re-bind YouTube's own handlers to our button.
 * The caption is replaced with "Озвучка" (exactly one text node, so the tile does
   not read "Озвучка Озвучка") and `aria-label` is set to "Озвучка".
-* The glyph is swapped for a Material `volume_up` path drawn inside the existing
-  `<yt-icon><svg>`, so the tile keeps its native 24×24 box. This is a synthetic
-  glyph, not a YouTube icon font id — see the report for `data-vot-tv-icon`
-  (`volume_up` when swapped, `cc_inherited` if no icon could be rewritten).
+* The glyph is always our own Material `volume_up`. Cobalt paints YouTube's
+  native glyphs with an icon-font pseudo-element, not an SVG child: a light
+  `<svg>` placed inside `yt-icon` gets computed width 0 and drifts right/down.
+  So the icon node is hidden (`display="none"`, its font glyph disappears) and a
+  36×36 `[data-vot-tv-glyph]` box (`viewBox="0 0 24 24"`, centred by CSSOM) is
+  appended to `yt-button-graphic`, next to the hidden icon. `img`,
+  `yt-img-shadow`, `yt-avatar-icon` and `yt-avatar-stack` nodes are removed from
+  the clone, so a channel logo can never survive.
+  `data-vot-tv-icon="volume_up"` is mandatory; if no icon node exists the button
+  is not mounted (`mountState="no-icon"`).
 
 ### Focus
 
@@ -57,14 +89,32 @@ Chrome's own spatial navigation cannot reach such elements either (verified
 experimentally: it only walks `tabindex>=0`). The adapter therefore bridges
 exactly one hop in each direction, and only while the panel is actually visible:
 
-* `ArrowLeft` on "Субтитры" focuses the clone.
-* `ArrowRight` on the clone focuses "Субтитры".
+* `ArrowLeft` while `document.activeElement` is the actual anchor
+  ("Субтитры", or "Настройки"/"Мини-плеер") focuses the clone.
+* `ArrowRight` while `document.activeElement` is the clone focuses that same
+  anchor.
+
+On the Xiaomi remote, `e.code` is empty for the D-pad and `keyCode` is missing
+from the first event of a pair, so the direction comes from `e.key`
+(`ArrowLeft`/`ArrowRight`). The event `target` is often
+`YTLR-WATCH-DEFAULT`/`YTLR-PROGRESS-BAR` even while DOM focus is on the panel,
+so the bridge reads `document.activeElement` (via `focusNode()`) instead of
+trusting `e.target`.
 
 YouTube re-renders the panel when it opens and may replace the row that held the
 clone. A replaced row drops `hybridnavfocusable` and leaves the tile in a stale
 slot (seen on TCL BeyondTV: the tile stayed at the old x while "Субтитры" moved),
-so `ensurePlacement()` re-anchors the clone into the current CC row on every tick
-and `syncState()` re-asserts the focus attribute.
+so `ensurePlacement()` re-anchors the clone beside the current anchor slot on
+every tick and `syncState()` re-asserts the focus attribute. A YouTube re-render
+also drops unknown `data-*` attributes from the tile, so both functions (and the
+tick) re-assert `data-vot-tv-button="1"`; the authoritative marker is the JS
+property `__votTile` (set on the clone, survives the re-render). `focusNode()`
+checks it on `document.activeElement`, and `isOurs()` accepts either that focus
+or an event target inside our tile/pill, so a probe that momentarily sees no
+`[data-vot-tv-button]` still cannot mistake the clone for an anchor. A connected,
+placed clone without the attribute gets it restored, never duplicated. When the
+anchor disappears the clone is removed from the DOM instead of being left at
+`0×0` or drifting into the left cluster.
 
 All other arrow presses are left to the page, so panel and page navigation are
 untouched. The clone also sets `hybridnavfocusable="true"` and `tabindex="-1"` so
@@ -88,16 +138,27 @@ button must not do both.
 ### State reflection
 
 `aria-pressed`, `data-vot-status`, `title` and the icon colour are driven by
-VOT's actual state, read from `.vot-segmented-button[data-status]` in VOT's
-shadow root (plus a cross-check on its `<audio>` element — a live track means the
-dub is really playing). A `MutationObserver` on that attribute updates the button
-immediately; a 1.2 s timer is only a safety net. `error` shows the icon in a
-light red, `loading`/`success` in red, `none` in the inherited colour.
+whether sound is *actually* heard, not by VOT's own status alone. The adapter
+reads `.vot-segmented-button[data-status]` and also every `<audio>` in VOT's
+shadow roots: a track counts as playing only when it is not paused/ended,
+`readyState>=2`, and its `currentTime` advanced by at least 0.1 s over a window
+of at least 400 ms (`audioAdvancing()`). A VOT `data-status="success"` without an
+advancing track is reported as `error` ("звук недоступен") — this is the
+mp3-decoder case on this build. `status` is `success` only while the audio
+advances; `loading` is forwarded; `aria-pressed="true"` appears only together
+with `success`. The icon is red only when playing, a muted red for `error`, and
+inherits the panel colour otherwise. A `MutationObserver` on the VOT status and
+`play`/`pause`/`ended` events update the button immediately; a 1.2 s timer is the
+safety net.
+
+`__votTv` exposes the CDP probe fields `status`, `playing`, `st`, `anchor`,
+`mountState` and `audio:{count,advancing}`; they are refreshed on every tick.
 
 The button is remounted automatically: after SPA navigation
-(`yt-navigate-finish`), when YouTube re-renders the panel, and whenever the
-cluster appears for the first time. A `childList` observer plus a 1.2 s poll
-cover both cold start and rebuilds.
+(`yt-navigate-finish` or an `href` change), when YouTube re-renders the panel,
+and whenever the anchor appears for the first time. A `childList` observer plus
+a 1.2 s poll cover both cold start and rebuilds. On a page without a player panel
+no clone remains in the DOM.
 
 ### Fallbacks
 
@@ -171,13 +232,16 @@ after the TCL BeyondTV. Scripts and the step-by-step bring-up live in
   (`session/create`, `video-translation/translate`) go through the native bridge
   `cobalt/shell/browser/vot_net_bridge.cc` and are invisible to the page-level
   Network API; success shows up as `data-status="success"` and a valid mp3 (200, 19 MB) on the CDN.
-* **Placement defect without "Субтитры".** The clone drifts into the left
-  cluster of the row (`x=96`), left of "Канал"; on the checked videos
-  (`iG9CE55wbtY`, `dQw4w9WgXcQ`) the panel has no "Субтитры", so
-  `ensurePlacement()` finds no CC anchor. On `iG9CE55wbtY` the clone was taken
-  from the channel avatar button (inside `yt-avatar-icon`, visually the channel
-  logo), on `dQw4w9WgXcQ` from a `yt-icon`+svg (`volume_up` glyph). Without the
-  CC button the button's appearance is unstable.
+* **Placement without "Субтитры" (adapter fixed, not yet device-verified).** On
+  the checked videos (`iG9CE55wbtY`, `dQw4w9WgXcQ`) the panel has no "Субтитры"
+  button, and an old first-cluster fallback dropped the clone at `x=96`, left of
+  "Канал"; on `iG9CE55wbtY` it was even cloned from the channel avatar. The
+  adapter now uses the fixed anchor priority ("Субтитры" → "Настройки" →
+  "Мини-плеер" → after the rightmost candidate) without requiring play/pause,
+  rejects anchors left of `vw*0.35` or above `vh*0.5`, inserts into the panel row
+  beside the anchor's outer slot, removes avatar nodes, and refuses to mount
+  without a candidate or an icon. The new placement still has to be confirmed on
+  the Xiaomi device.
 
 ## Build
 

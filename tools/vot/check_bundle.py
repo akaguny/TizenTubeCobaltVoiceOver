@@ -19,52 +19,279 @@ def check(name, ok, detail=""):
     checks.append((name, bool(ok), detail))
 
 
-# 1. clone insertion
+def func_text(name):
+    start = text.index("function " + name)
+    nxt = text.find("\n  function ", start + 1)
+    return text[start : nxt if nxt != -1 else len(text)]
+
+
+# --- D1: anchor priority, right-cluster only, explicit placement ----------
 check(
-    "clones the CC button and inserts it before it",
-    'cc.cloneNode(true)' in text and 'cluster.insertBefore(el,cc)' in text,
+    "anchor priority list (subtitles, settings, miniplayer)",
+    "ANCHOR_PRIORITIES=[" in text
+    and "субтитр|subtitles?|(^|\\W)cc(\\W|$)" in text
+    and "настройк|settings" in text
+    and "мини-плеер|miniplayer" in text,
 )
-check("button marker attribute", 'BTN_ATTR="data-vot-tv-button"' in text)
 check(
-    "searches native yt-button-container with hybridnavfocusable",
-    'yt-button-container[role="button"]' in text
-    and 'hybridnavfocusable="true"' in text
-    and "findCcButton" in text,
+    "candidates sit right of the left cluster and in the lower half",
+    "function anchorCandidate(el)" in text
+    and "(r.left+r.width/2)>vw*0.35" in text
+    and "r.top>=vh*0.5" in text
+    and "function viewportHeight()" in text,
 )
-# 2. aria-label / caption
-check('aria-label "Озвучка" is set', 'el.setAttribute("aria-label","Озвучка")' in text)
 check(
-    "aria-label is re-asserted every sync",
-    'setAttr(btnEl,"aria-label","Озвучка")' in text,
+    "findAnchor never requires play/pause",
+    "function findAnchor()" in text
+    and "PLAY_PAUSE.test(labelOf(el))" in text
+    and "if(!pp) return null;" not in text
+    and "if(!allCands.length) return null;" in text,
 )
-check("caption text replaced with Озвучка", 'n.nodeValue=labelOk?"":"Озвучка"' in text)
-# 3. icon
-check("neutral volume_up glyph swapped in", 'const ICON_PATH=' in text and '"volume_up"' in text)
-check("stale CC path cleared before swapping", "while(svg.firstChild) svg.removeChild(svg.firstChild)" in text)
-# 4. activation uses the direct VOT API
+check(
+    "play/pause is only a hint for the row",
+    "hintRow=rowFromSlot(anchorSlot(el))" in text
+    and "rowCands=hintRow?candidates(hintRow):[]" in text,
+)
+check(
+    "fallback uses the row with the most candidates",
+    'mode:"after"' in text
+    and "const list=rowCands.length?rowCands:allCands;" in text
+    and "byRow.values()" in text,
+)
+check(
+    "first-cluster fallback removed (no .IyOmLc / cluster insert)",
+    ".IyOmLc" not in text and "cluster.insertBefore" not in text,
+)
+check(
+    "clone is made from the resolved anchor",
+    "info.el.cloneNode(true)" in text,
+)
+check(
+    "clone keeps hybridnavfocusable + tabindex -1",
+    'el.setAttribute("hybridnavfocusable","true")' in text
+    and 'el.setAttribute("tabindex","-1")' in text,
+)
+check(
+    "tile size is matched to icon-button siblings",
+    "function enforceTileSize(el)" in text
+    and "Math.abs(r.width-ref.width)>2" in text,
+)
+
+# --- D2: clone goes into the panel row, next to the anchor slot -----------
+check(
+    "anchorSlot climbs single-renderer wrappers",
+    "function anchorSlot(el)" in text
+    and "slot.parentElement.children.length===1" in text
+    and "slot.parentElement.firstElementChild===slot" in text,
+)
+check(
+    "clone is inserted into the row beside the outer slot",
+    "const slot=info.el&&anchorSlot(info.el);" in text
+    and "const row=rowFromSlot(slot);" in text
+    and "row.insertBefore(el,slot);" in text
+    and "row.insertBefore(el,slot.nextSibling);" in text,
+)
+check(
+    "no insertion inside yt-icon-button / next to the inner container",
+    "parent.insertBefore(el,anchor)" not in text
+    and "anchor.nextSibling)" not in text,
+)
+check(
+    "adjacency check uses the slot, not the inner container",
+    "btnEl.previousElementSibling===slot" in text
+    and "btnEl.nextElementSibling===slot" in text,
+)
+
+# --- D2: exactly one clone, stable placement, navigation ------------------
+check(
+    "single-instance check before inserting",
+    "for(const n of ourTiles())" in func_text("mountNative")
+    and "if(n!==btnEl) n.remove()" in func_text("mountNative"),
+)
+check(
+    "ensurePlacement re-anchors the same node every tick",
+    "function ensurePlacement()" in text
+    and "put(btnEl,info)" in text
+    and "btnEl.nextElementSibling===slot" in text,
+)
+check(
+    "href change and yt-navigate-finish reset the clone",
+    "location.href!==lastHref" in text
+    and "function removeClone()" in text
+    and "yt-navigate-finish" in text,
+)
+check(
+    "MutationObserver on childList/subtree still drives a tick",
+    "function observeDom()" in text and "childList:true,subtree:true" in text,
+)
+check(
+    "mountState reports no-anchor / no-icon / mounted",
+    'mountState="no-anchor"' in text
+    and 'mountState="no-icon"' in text
+    and 'mountState="mounted"' in text,
+)
+
+# --- D3: marker survives a YouTube re-render ------------------------------
+check(
+    "marker re-asserted in both ensurePlacement and syncState",
+    'setAttr(btnEl,BTN_ATTR,"1")' in func_text("ensurePlacement")
+    and 'setAttr(btnEl,BTN_ATTR,"1")' in func_text("syncState"),
+)
+check(
+    "tick restores the marker on a connected clone before remounting",
+    'if(!btnEl.hasAttribute(BTN_ATTR)) setAttr(btnEl,BTN_ATTR,"1");' in text,
+)
+
+# --- D3: own volume_up glyph, always centered -----------------------------
+check("neutral volume_up glyph defined", 'const ICON_PATH=' in text and '"volume_up"' in text)
+check(
+    "glyph is built in a [data-vot-tv-glyph] box inside yt-button-graphic",
+    'const GLYPH_ATTR="data-vot-tv-glyph"' in text
+    and "function glyphBox()" in text
+    and 'wrap.setAttribute(GLYPH_ATTR,"1")' in text
+    and "const graphic=icon.parentElement||el;" in text
+    and "graphic.appendChild(glyphBox())" in text,
+)
+check(
+    "yt-icon font glyph is hidden instead of rebuilt inside",
+    'icon.style.display="none"' in text
+    and "applyIconBox" not in text
+    and "while(icon.firstChild)" not in text
+    and "glyphSvg" not in text,
+)
+check(
+    "alreadyDecorated looks at the glyph box and the hidden icon",
+    "glyphIsMounted" in func_text("alreadyDecorated")
+    and 'el.querySelector("["+GLYPH_ATTR+"] svg path["+ICON_ATTR+\'="volume_up"]\')' in text
+    and 'icon.style.display!=="none"' in func_text("alreadyDecorated"),
+)
+check(
+    "avatar / channel-logo nodes are removed from the clone",
+    "yt-avatar-icon" in text
+    and "yt-avatar-stack" in text
+    and "yt-img-shadow" in text,
+)
+check(
+    "svg is 36x36 with viewBox and the icon marker",
+    'svg.setAttribute("viewBox","0 0 24 24")' in text
+    and 'svg.setAttribute("width","36")' in text
+    and 'p.setAttribute(ICON_ATTR,"volume_up")' in text,
+)
+check(
+    "36x36 glyph wrapper is centered through CSSOM",
+    'wrap.style.width="36px"' in text
+    and 'wrap.style.alignItems="center"' in text
+    and 'wrap.style.justifyContent="center"' in text
+    and 'svg.style.width="36px"' in text,
+)
+check("legacy cc_inherited marker is gone", "cc_inherited" not in text)
+check(
+    "no icon means no button (mountState no-icon)",
+    "if(!decorate(el))" in text and 'mountState="no-icon"' in text,
+)
+
+# --- D5: marker survives a re-render as a JS property ----------------------
+check(
+    "__votTile is set on the clone",
+    'const TILE_PROP="__votTile"' in text
+    and "el[TILE_PROP]=true" in text,
+)
+check(
+    "uniqueness counts __votTile plus the attribute",
+    "function ourTiles()" in text
+    and "el[TILE_PROP]===true||el.hasAttribute(BTN_ATTR)" in text
+    and "const clones=ourTiles();" in text,
+)
+check(
+    "isOurs prefers focusNode and still accepts an event target",
+    "focusNode()" in func_text("isOurs")
+    and 'e.target.closest("[data-vot-tv-button]")' in func_text("isOurs")
+    and 'e.target.closest("#"+PILL_ID)' in func_text("isOurs"),
+)
+check(
+    "anchorCandidate excludes our tiles by property and attribute",
+    "el[TILE_PROP]===true||el.hasAttribute(BTN_ATTR)" in func_text("anchorCandidate"),
+)
+
+# --- D4: honest status, success only while audio advances -----------------
+check("audioAdvancing() counts advancing shadow-DOM tracks", "function audioAdvancing()" in text)
+check(
+    "advance window >=400 ms and >=0.1 s, per element",
+    "a.__votAdv" in text and "now-prev.ts<400" in text and "t-prev.t>=0.1" in text,
+)
+check(
+    "paused/ended/readyState<2 tracks are not playing",
+    "a.paused||a.ended||a.readyState<2" in text,
+)
+check(
+    "status machine: success only when playing",
+    'playing?"success"' in text
+    and 'st==="loading"?"loading"' in text
+    and '(st==="error"||st==="success")?"error":"none"' in text,
+)
+check(
+    "aria-pressed follows playing, not VOT data-status",
+    'setAttr(btnEl,"aria-pressed",s.playing?"true":"false")' in text,
+)
+check(
+    "data-vot-status follows the computed status",
+    'setAttr(btnEl,"data-vot-status",s.status)' in text,
+)
+check(
+    "title uses honest wording",
+    '"включена"' in text and '"звук недоступен"' in text and '"выключена"' in text,
+)
+check(
+    "__votTv exposes status/playing/st/anchor/mountState/audio",
+    "playing:false" in text
+    and "mountState:" in text
+    and "g.audio={count:s.audio.count,advancing:s.audio.advancing}" in text,
+)
+check("MutationObserver on VOT status", "attributeFilter:[\"data-status\"]" in text)
+
+# --- D5: activation, focus bridge, fallbacks, upstream patches ------------
 check(
     "direct handleTranslationBtnClick call kept",
     "vh.uiManager.handleTranslationBtnClick()" in text,
 )
 check(
     "fallbacks still present (overlay button, hotkey)",
-    'findTranslateButton()' in text and "pressHotkey()" in text,
+    "findTranslateButton()" in text and "pressHotkey()" in text,
 )
-# 5. state reflection from VOT
-check("state read from VOT data-status", 'seg.getAttribute("data-status")' in text)
 check(
-    "aria-pressed updated from votStatus()",
-    'setAttr(btnEl,"aria-pressed",s.on?"true":"false")' in text,
+    "focus bridge uses the actual mounted anchor",
+    "const cc=currentAnchor&&currentAnchor.isConnected?currentAnchor:null;" in text,
 )
-check("audio-track cross-check", "function votAudioPlaying" in text)
-check("MutationObserver on VOT status", "attributeFilter:[\"data-status\"]" in text)
-# 6. focus model
-check("clone is hybridnavfocusable + tabindex -1", 'el.setAttribute("hybridnavfocusable","true")' in text and 'el.setAttribute("tabindex","-1")' in text)
 check("own focus ring painted", "function paintFocus" in text)
+
+# --- D7: keys arrive with e.key only, target is not focus ------------------
+check(
+    "arrowDir reads e.key before e.code/keyCode",
+    'const k=e.key||"",c=e.code||"";' in text
+    and 'if(k==="ArrowLeft"||c==="ArrowLeft"||e.keyCode===37) return "left";' in text
+    and 'if(k==="ArrowRight"||c==="ArrowRight"||e.keyCode===39) return "right";' in text,
+)
+check(
+    "focusNode() reads document.activeElement and __votTile",
+    "function focusNode()" in text
+    and "const a=document.activeElement;" in func_text("focusNode")
+    and "if(a.__votTile) return a;" in func_text("focusNode"),
+)
+check(
+    "bridgeFocus compares document.activeElement with the anchor",
+    "document.activeElement===cc" in func_text("bridgeFocus")
+    and "document.activeElement.closest" in func_text("bridgeFocus"),
+)
+activate_def = re.search(r"const isActivateKey=e=>(.*?);", text, re.S)
+check(
+    "isActivateKey accepts e.key===\"Enter\"",
+    bool(activate_def) and 'e.key==="Enter"' in activate_def.group(1),
+)
+
 # 7. pill is legacy-only
 check("legacy query gate", 'const LEGACY_PILL=/[?&]votbtn=legacy(?:&|=|$)/.test(location.search)' in text)
 pill_calls = [m.start() for m in re.finditer(r"mountPill\(\)", text)]
-tick_section = text[text.index("function tick()"):text.index("function tick()") + 400]
+tick_section = text[text.index("function tick()"):text.index("function tick()") + 900]
 check(
     "no default pill creation (only inside LEGACY_PILL branch)",
     "if(LEGACY_PILL){" in tick_section and "mountPill()" in tick_section,
@@ -80,18 +307,6 @@ for needle, label in [
     ("createVideoHandler", "createVideoHandler present"),
 ]:
     check(label, needle in text)
-# 11. panel re-anchor: YouTube rebuilds the row under the clone, which drops
-# hybridnavfocusable and leaves the tile in a stale slot (seen on TCL).
-check(
-    "re-anchors the clone when the panel row is rebuilt",
-    "function ensurePlacement()" in text
-    and "btnEl.parentElement!==cc.parentElement" in text
-    and "ensurePlacement();return true" in text,
-)
-check(
-    "hybridnavfocusable re-asserted with the state",
-    'setAttr(btnEl,"hybridnavfocusable","true")' in text,
-)
 # 10. generator is the source of truth
 check("adapter lives in the generator", "ADAPTER = r'''" in gen)
 check("bundle was produced by the generator", "Generated from VOT" in text[:200])
