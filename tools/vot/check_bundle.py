@@ -346,7 +346,7 @@ check(
     and "function panelReady()" not in text
     and "const anchor=currentAnchor;" in func_text("panelVisible")
     and "anchor.getBoundingClientRect()" in func_text("panelVisible")
-    and 'el.classList.contains("zylon-hidden")' in func_text("panelVisible")
+    and 'el.classList.contains("zylon-hidden")' not in func_text("panelVisible")
     and "panelVisible()" in func_text("bridgeFocus")
     and "panelVisible();" in func_text("ensurePlacement"),
 )
