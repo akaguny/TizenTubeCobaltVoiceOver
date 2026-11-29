@@ -246,9 +246,9 @@ ADAPTER = r'''
   // Material "volume_up" glyph: a neutral stand-in for "audio track".
   const ICON_PATH="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
   const SVG_NS="http://www.w3.org/2000/svg";
-  // Anchor priority inside the bottom control row. The clone always goes to
-  // the LEFT of the first matching button; the fallback appends it after the
-  // rightmost button of the play/pause row.
+  // Anchor priority inside the bottom control row. The overlay always stands
+  // one tile LEFT of the first matching button; the fallback uses the rightmost
+  // button of the play/pause row and still draws one width to its left.
   const ANCHOR_PRIORITIES=[
     /субтитр|subtitles?|(^|\W)cc(\W|$)/i,
     /настройк|settings/i,
@@ -271,6 +271,7 @@ ADAPTER = r'''
   globalThis.__votTv={lastEnter:0,lastTrigger:null,lastTriggerAt:0,legacyPill:LEGACY_PILL,
     native:false,status:"none",playing:false,st:"none",anchor:null,
     mountState:"idle",audio:{count:0,advancing:0},
+    placement:"overlay",visible:false,
     virtualFocus:false,vfEnters:0,ringMode:RING};
 
   function pressHotkey(){
@@ -568,10 +569,10 @@ ADAPTER = r'''
 
   // A yt-button-container is nested inside YouTube's own single-renderer
   // wrappers (YTLR-*-BUTTON > YTLR-*-BUTTON-RENDERER > YT-ICON-BUTTON). Those
-  // wrappers are one slot in the panel row; inserting next to the container
-  // instead put our clone INSIDE yt-icon-button, where YouTube's renderer
-  // treated it as its own child and stripped our marker. Climb the chain of
-  // single-child parents to the element that actually sits in the row.
+  // wrappers are one slot in the panel row. Climbing the chain of single-child
+  // parents finds the element that actually sits in the row, which is what
+  // groups candidates into rows in findAnchor(); the clone itself is never
+  // inserted there any more (it would join the engine's focus model).
   function anchorSlot(el){
     let slot=el;
     while(slot.parentElement&&slot.parentElement!==document.body&&
@@ -594,10 +595,11 @@ ADAPTER = r'''
     return out;
   }
 
-  // Fixed priority by aria-label, then "after the rightmost tile". The row is
-  // picked with play/pause as a hint when it exists, but never required: if no
-  // play/pause is found the row with the most candidates is used. A screen
-  // with no candidate at all is the only "no anchor" case.
+  // Fixed priority by aria-label, then the rightmost tile of the busiest row.
+  // The row is picked with play/pause as a hint when it exists, but never
+  // required: if no play/pause is found the row with the most candidates is
+  // used. A screen with no candidate at all is the only "no anchor" case. The
+  // overlay is always drawn one anchor width to the LEFT of `el`.
   function findAnchor(){
     const allCands=candidates(document);
     if(!allCands.length) return null;
@@ -656,40 +658,32 @@ ADAPTER = r'''
     currentAnchor=null;
     globalThis.__votTv.native=false;
     globalThis.__votTv.anchor=null;
+    globalThis.__votTv.visible=false;
   }
 
-  function enforceTileSize(el){
-    const parent=el.parentElement;
-    if(!parent) return;
-    const r=el.getBoundingClientRect();
-    if(!(r.width>0&&r.height>0)) return;
-    let ref=null;
-    for(const s of parent.querySelectorAll("yt-button-container")){
-      if(s===el||s[TILE_PROP]===true||s.hasAttribute(BTN_ATTR)) continue;
-      const rr=s.getBoundingClientRect();
-      if(rr.width>0&&rr.height>0){ref=rr;break}
-    }
-    if(!ref) return;
-    try{
-      if(Math.abs(r.width-ref.width)>2) el.style.width=ref.width+"px";
-      if(Math.abs(r.height-ref.height)>2) el.style.height=ref.height+"px";
-    }catch(_){}
+  // Size and slot both come from the anchor, so nothing has to be measured
+  // against the row: the overlay is `position:fixed` in <body> and simply
+  // copies the anchor's box, shifted one tile to the left.
+  function placeOverlay(el,info){
+    let r=null;
+    try{r=info.el.getBoundingClientRect()}catch(_){}
+    if(!r||!(r.width>0&&r.height>0)) return false;
+    const S=el.style;
+    S.position="fixed";
+    S.left=Math.max(0,r.left-r.width)+"px";
+    S.top=r.top+"px";
+    S.width=r.width+"px";
+    S.height=r.height+"px";
+    S.zIndex="2147482000";
+    S.margin="0";
+    S.boxSizing="border-box";
+    return true;
   }
 
-  function put(el,info){
-    const slot=info.el&&anchorSlot(info.el);
-    const row=rowFromSlot(slot);
-    if(!row) return false;
-    try{
-      if(info.mode==="after") row.insertBefore(el,slot.nextSibling);
-      else row.insertBefore(el,slot);
-      return true;
-    }catch(_){return false}
-  }
-
-  // YouTube rebuilds the panel row on every show/hide. The clone then sits in
-  // a stale container and the re-render drops hybridnavfocusable. Re-place it
-  // against the current anchor on every tick; no anchor means no clone in DOM.
+  // YouTube rebuilds the panel row on every show/hide and the panel itself
+  // only fades out (`opacity:0`) or gets `zylon-hidden`. Re-derive the overlay
+  // geometry from the current anchor on every tick; no anchor means the
+  // overlay leaves the DOM entirely.
   function ensurePlacement(){
     if(!btnEl||!btnEl.isConnected) return false;
     const info=findAnchor();
@@ -698,22 +692,16 @@ ADAPTER = r'''
       currentAnchor=null;
       globalThis.__votTv.mountState="no-anchor";
       globalThis.__votTv.anchor=null;
+      globalThis.__votTv.visible=false;
       return false;
     }
-    const anchor=info.el,slot=anchorSlot(anchor),row=rowFromSlot(slot);
-    let ok=false;
-    if(row&&btnEl.parentElement===row){
-      ok=info.mode==="after"?btnEl.previousElementSibling===slot:
-        btnEl.nextElementSibling===slot;
-    }
-    if(!ok&&!put(btnEl,info)){
-      try{btnEl.remove()}catch(_){}
-      currentAnchor=null;
-      globalThis.__votTv.mountState="no-anchor";
-      globalThis.__votTv.anchor=null;
-      return false;
-    }
+    const anchor=info.el;
     currentAnchor=anchor;
+    // The overlay must stay a child of <body>. Anything inside the row becomes
+    // part of the engine's walk (see the note above panelVisible()).
+    if(btnEl.parentElement!==document.body){
+      try{document.body.appendChild(btnEl)}catch(_){return false}
+    }
     btnEl[TILE_PROP]=true;
     setAttr(btnEl,"role","button");
     setAttr(btnEl,"hybridnavfocusable","true");
@@ -724,14 +712,17 @@ ADAPTER = r'''
     // handlers (which look the marker up from the event target) would stop
     // matching. Re-assert it with the rest of our attributes.
     setAttr(btnEl,BTN_ATTR,"1");
-    enforceTileSize(btnEl);
+    const placed=placeOverlay(btnEl,info);
+    const visible=placed&&panelVisible();
+    btnEl.style.display=visible?"":"none";
     globalThis.__votTv.mountState="mounted";
     globalThis.__votTv.anchor=labelOf(anchor);
-    return true;
+    globalThis.__votTv.visible=visible;
+    return placed;
   }
 
   function mountNative(){
-    // Exactly one instance: any extra clone is a leftover from an old row.
+    // Exactly one instance: any extra clone is a leftover from an older mount.
     for(const n of ourTiles()){
       if(n!==btnEl) n.remove();
     }
@@ -740,6 +731,7 @@ ADAPTER = r'''
       if(btnEl&&btnEl.isConnected){try{btnEl.remove()}catch(_){}}
       globalThis.__votTv.mountState="no-anchor";
       globalThis.__votTv.anchor=null;
+      globalThis.__votTv.visible=false;
       return false;
     }
     let el=btnEl;
@@ -756,13 +748,28 @@ ADAPTER = r'''
       el.setAttribute("hybridnavfocusable","true");
       el.setAttribute("tabindex","-1");
     }
-    btnEl=el;
-    if(!put(el,info)){
+    // The engine takes ANY child of the panel row into its focus model, so a
+    // clone placed in the row can be reached by ArrowRight and then swallow
+    // every later key (measured on TCL). Attaching it to <body> and drawing it
+    // as a fixed overlay is the only way to sit in the panel visually while
+    // staying invisible to the engine's walk.
+    try{document.body.appendChild(el)}catch(_){
       try{el.remove()}catch(_){}
       btnEl=null;
       currentAnchor=null;
       globalThis.__votTv.mountState="no-anchor";
       globalThis.__votTv.anchor=null;
+      globalThis.__votTv.visible=false;
+      return false;
+    }
+    btnEl=el;
+    if(!placeOverlay(el,info)){
+      try{el.remove()}catch(_){}
+      btnEl=null;
+      currentAnchor=null;
+      globalThis.__votTv.mountState="no-anchor";
+      globalThis.__votTv.anchor=null;
+      globalThis.__votTv.visible=false;
       return false;
     }
     if(!decorate(el)){
@@ -772,13 +779,15 @@ ADAPTER = r'''
       currentAnchor=null;
       globalThis.__votTv.mountState="no-icon";
       globalThis.__votTv.anchor=null;
+      globalThis.__votTv.visible=false;
       return false;
     }
     currentAnchor=info.el;
     bind(el);
-    enforceTileSize(el);
     globalThis.__votTv.mountState="mounted";
     globalThis.__votTv.anchor=labelOf(info.el);
+    globalThis.__votTv.visible=panelVisible();
+    el.style.display=globalThis.__votTv.visible?"":"none";
     syncState();
     // A custom element re-upgrades after insertion and may re-render its own
     // template, wiping the swapped glyph. Re-apply once the dust settles.
@@ -868,6 +877,8 @@ ADAPTER = r'''
     g.st=s.st;
     g.audio={count:s.audio.count,advancing:s.audio.advancing};
     g.native=!!(btnEl&&btnEl.isConnected);
+    g.placement="overlay";
+    g.visible=!!(btnEl&&btnEl.isConnected&&btnEl.style.display!=="none");
     g.virtualFocus=vf;
     g.ringMode=RING;
   }
@@ -902,7 +913,7 @@ ADAPTER = r'''
       removeClone();
     }
     vfTick();
-    // Exactly one instance, even if a stale row kept an extra clone.
+    // Exactly one instance, even if an older mount left an extra clone.
     const clones=ourTiles();
     if(clones.length>1){
       for(const n of clones){if(n!==btnEl) n.remove()}
@@ -952,8 +963,9 @@ ADAPTER = r'''
   // and its DOM node becomes `document.activeElement`; the class is painted
   // along the whole focus path (measured on TCL BeyondTV, Cobalt 27.lts.10).
   // An injected node cannot enter that model, so `btnEl.focus()` does not hold
-  // and no ring appears. The engine also skips a "bare" yt-button-container
-  // when it walks the panel row, so RIGHT from "Сохранить" jumps past the clone.
+  // and no ring appears. Because the overlay lives outside the panel row, no row
+  // walk can reach it either, so RIGHT from "Сохранить" never lands on our tile
+  // and the engine cannot get stuck there (a row child did exactly that on TCL).
   // Therefore the clone gets a *virtual* focus: the engine stays on the real
   // anchor, we copy the engine's own `zylon-focus` class onto the clone, strip
   // it from the anchor, and swallow the keys while focus is "ours".
@@ -971,18 +983,26 @@ ADAPTER = r'''
   // Only bridge while the panel is actually on screen: YouTube hides it with
   // opacity 0 / pointer-events none rather than removing it, and stealing
   // arrows from a hidden panel would break page navigation.
-  function panelReady(){
-    if(!btnEl||!btnEl.isConnected) return false;
-    const r=btnEl.getBoundingClientRect();
-    if(!(r.width>0&&r.height>0)) return false;
-    let el=btnEl;
-    while(el&&el!==document.body){
+  //
+  // The overlay lives in <body>, so climbing the ancestors from the clone says
+  // nothing about the panel. Walk the chain from `currentAnchor` instead (the
+  // chain includes the panel container, which is where `opacity:0` and
+  // `zylon-hidden` are applied) and require a non-zero anchor box.
+  function panelVisible(){
+    const anchor=currentAnchor;
+    if(!anchor||!anchor.isConnected) return false;
+    let r=null;
+    try{r=anchor.getBoundingClientRect()}catch(_){}
+    if(!r||!(r.width>0&&r.height>0)) return false;
+    let el=anchor;
+    while(el&&el!==document.documentElement){
       let cs=null;
       try{cs=getComputedStyle(el)}catch(_){}
       if(cs){
         if(cs.display==="none"||cs.visibility==="hidden") return false;
         if(cs.opacity!==""&&Number(cs.opacity)===0) return false;
       }
+      if(el.classList&&el.classList.contains("zylon-hidden")) return false;
       el=el.parentElement;
     }
     return true;
@@ -1093,7 +1113,7 @@ ADAPTER = r'''
   function vfTick(){
     if(!vf) return;
     try{
-      if(!btnEl||!btnEl.isConnected||!panelReady()){exitVirtual();return}
+      if(!btnEl||!btnEl.isConnected||!panelVisible()){exitVirtual();return}
       if(RING==="class"){
         if(!btnEl.classList.contains("zylon-focus")) ringOn(btnEl,true);
         unringAnchors();
@@ -1105,7 +1125,7 @@ ADAPTER = r'''
 
   function bridgeFocus(e){
     try{
-      if(!panelReady()){if(vf) exitVirtual();return}
+      if(!panelVisible()){if(vf) exitVirtual();return}
       const ac=anchorContainer();
       if(!ac){if(vf) exitVirtual();return}
       const dir=arrowDir(e);

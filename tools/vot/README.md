@@ -35,8 +35,8 @@ keyboard hotkey. None of that works on a TV remote, so `ADAPTER` in
 ### A native-looking "Озвучка" button in the player panel
 
 The button is a `cloneNode(true)` of a real player-panel button, so it inherits
-the panel's layout, styling, and show/hide behaviour for free. Its anchor is the
-first match by priority (trimmed, case-insensitive `aria-label`):
+the panel's styling and glyph layout. Its anchor is the first match by priority
+(trimmed, case-insensitive `aria-label`):
 
 1. "Субтитры" / "Subtitles" (`/субтитр|subtitles?|(^|\W)cc(\W|$)/i`),
 2. "Настройки" / "Settings",
@@ -54,16 +54,22 @@ the row holding the most candidates wins; only a screen with no candidate at all
 is "no anchor" (`__votTv.mountState="no-anchor"`) and the next tick retries. A
 button in the left group is worse than no button. There is never more than one
 `[data-vot-tv-button]` node: extra copies are removed and the same node is
-re-inserted beside the current anchor slot on every tick.
+re-positioned against the current anchor every tick.
 
-The anchor `yt-button-container` is nested in YouTube's single-renderer wrappers
-(`YTLR-*-BUTTON > YTLR-*-BUTTON-RENDERER > YT-ICON-BUTTON`). Inserting next to the
-container put the clone *inside* `yt-icon-button`, where YouTube's renderer
-treated it as its own child, resized it to 96×96 and stripped
-`data-vot-tv-button`. `anchorSlot()` climbs that chain of single-child parents,
-and the clone is inserted into the panel row as a sibling of the outer slot
-(before "Субтитры", or after it for the fallback), so it inherits the native
-72×72 tile.
+The clone is **not** inserted into the panel row. It lives in `document.body` as a
+`position:fixed` overlay whose box is copied from the anchor every tick
+(`left = anchor.left - anchor.width`, clamped at `0`; same `top`, `width`,
+`height`; `z-index: 2147482000`), so it stands one 72×72 tile to the left of
+"Субтитры" on the same y level while the row itself stays untouched. The reason
+is the focus model: YouTube's engine takes *any* child of the row into its
+component walk, so a row child was reachable with `ArrowRight` and, once the
+engine had focused it, every further arrow was dead (measured on TCL) — the
+user could get stuck on our tile. Outside the row no engine walk can reach it,
+which is why the D-pad is driven by the virtual focus below instead. Visibility
+comes from `panelVisible()`, which walks the ancestor chain of the **anchor**
+(the clone's ancestors are just `body`): `display:none`/`visibility:hidden`,
+`opacity:0` and `zylon-hidden` on the panel container hide the overlay, and a
+zero-size or missing anchor removes it from the DOM.
 
 * `id`, `jsaction`, `jscontroller`, `jsdata` and every `data-*` hook are stripped
   from the clone. `cloneNode` never copies listeners, but leaving the declarative
@@ -94,8 +100,11 @@ path (`ytlr-app` → `ytlr-watch-page` → … → `ytlr-button-renderer` →
 * `btnEl.focus()` on an injected node does not hold — the next render replaces
   `document.activeElement` and no ring appears.
 * The panel row (`DIV.clJQEe` inside `ytlr-player-actions-container`) is walked
-  by the engine over *components*, so a "bare" `yt-button-container` is skipped:
-  `ArrowRight` from "Сохранить" went to "Управление скоростью", past the clone.
+  by the engine over *components*. A clone inserted there is taken into that
+  model: it got `zylon-focus` on `ArrowRight` and then swallowed every arrow
+  (measured on TCL). So the clone is a `position:fixed` overlay in `body`
+  instead (see above); the engine never sees it and the row keeps only YouTube's
+  own buttons.
 * Adding `zylon-ve` or `hybridnavfocusable` to the clone changes nothing; the
   attribute is not read by anything on this platform (a grep of the Cobalt tree
   finds only our own bundle). It is still set, because it is harmless and may be
@@ -140,21 +149,20 @@ fallback). The event `target` is often `YTLR-WATCH-DEFAULT`/`YTLR-PROGRESS-BAR`,
 so the bridge never trusts it and reads the anchor/`document.activeElement`
 instead.
 
-YouTube re-renders the panel when it opens and may replace the row that held the
-clone. A replaced row drops `hybridnavfocusable` and leaves the tile in a stale
-slot (seen on TCL BeyondTV: the tile stayed at the old x while "Субтитры" moved),
-so `ensurePlacement()` re-anchors the clone beside the current anchor slot on
-every tick and `syncState()` re-asserts the focus attribute. A YouTube re-render
-also drops unknown `data-*` attributes from the tile, so both functions (and the
-tick) re-assert `data-vot-tv-button="1"`; the authoritative marker is the JS
-property `__votTile` (set on the clone, survives the re-render). `focusNode()`
-checks it on `document.activeElement` (and returns the clone outright under
-virtual focus), and `isOurs()` accepts either that focus or an event target
-inside our tile/pill, so a probe that momentarily sees no
-`[data-vot-tv-button]` still cannot mistake the clone for an anchor. A connected,
-placed clone without the attribute gets it restored, never duplicated. When the
-anchor disappears the clone is removed from the DOM instead of being left at
-`0×0` or drifting into the left cluster.
+YouTube may re-render the panel when it opens, and the anchor moves with it.
+Because the overlay has no layout ties to the row, `ensurePlacement()` simply
+re-copies the anchor box on every tick (`left`, `top`, `width`, `height`) and
+re-appends the node to `body` if anything moved it; `syncState()` re-asserts the
+focus attribute. A YouTube re-render also drops unknown `data-*` attributes from
+the tile, so both functions (and the tick) re-assert `data-vot-tv-button="1"`;
+the authoritative marker is the JS property `__votTile` (set on the clone,
+survives the re-render). `focusNode()` checks it on `document.activeElement`
+(and returns the clone outright under virtual focus), and `isOurs()` accepts
+either that focus or an event target inside our tile/pill, so a probe that
+momentarily sees no `[data-vot-tv-button]` still cannot mistake the clone for an
+anchor. A connected, placed clone without the attribute gets it restored, never
+duplicated. When the anchor disappears the clone is removed from the DOM instead
+of being left at `0×0` or drifting into the left cluster.
 
 ### Activation
 
@@ -237,10 +245,15 @@ after the TCL BeyondTV. Scripts and the step-by-step bring-up live in
 * **The button is in the player panel.**
   `yt-button-container[aria-label="Озвучка"]`: 72×72,
   `hybridnavfocusable="true"`, `data-vot-tv-icon="volume_up"`,
-  `aria-pressed="false"`, `data-vot-status="none"`.
+  `aria-pressed="false"`, `data-vot-status="none"`. (Measured while the clone
+  still lived in the panel row; it is a `position:fixed` overlay in `body` now,
+  see `__votTv.placement="overlay"` / `__votTv.visible`.)
 * **Focus is reachable with a real D-pad.** From "Подписаться",
   4×`KEYCODE_DPAD_LEFT` puts our button into `document.activeElement`, the focus
-  outline class (`… lu66D`) appears, rect `[96,753,72,72]`.
+  outline class (`… lu66D`) appears, rect `[96,753,72,72]`. Measured with the
+  old in-row placement: the engine could *land* on the clone that way but then
+  no arrow worked again, which is why the clone is now out of the row and only
+  the virtual focus (LEFT from the anchor) drives it.
 * **Activation works.** `KEYCODE_DPAD_CENTER` sets `aria-pressed="true"`,
   `data-vot-status="success"`, and VOT's own
   `segmented-button[data-status]="success"`; a second press returns
@@ -272,9 +285,9 @@ after the TCL BeyondTV. Scripts and the step-by-step bring-up live in
   button, and an old first-cluster fallback dropped the clone at `x=96`, left of
   "Канал"; on `iG9CE55wbtY` it was even cloned from the channel avatar. The
   adapter now uses the fixed anchor priority ("Субтитры" → "Настройки" →
-  "Мини-плеер" → after the rightmost candidate) without requiring play/pause,
-  rejects anchors left of `vw*0.35` or above `vh*0.5`, inserts into the panel row
-  beside the anchor's outer slot, removes avatar nodes, and refuses to mount
+  "Мини-плеер" → rightmost candidate) without requiring play/pause, rejects
+  anchors left of `vw*0.35` or above `vh*0.5`, draws the tile as a fixed overlay
+  one anchor width left of the anchor, removes avatar nodes, and refuses to mount
   without a candidate or an icon. The new placement still has to be confirmed on
   the Xiaomi device.
 

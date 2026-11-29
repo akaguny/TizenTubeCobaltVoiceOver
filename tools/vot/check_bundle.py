@@ -72,34 +72,47 @@ check(
     and 'el.setAttribute("tabindex","-1")' in text,
 )
 check(
-    "tile size is matched to icon-button siblings",
-    "function enforceTileSize(el)" in text
-    and "Math.abs(r.width-ref.width)>2" in text,
+    "overlay size and slot are taken from the anchor box",
+    "function placeOverlay(el,info)" in text
+    and "info.el.getBoundingClientRect()" in func_text("placeOverlay")
+    and 'S.width=r.width+"px"' in func_text("placeOverlay")
+    and 'S.height=r.height+"px"' in func_text("placeOverlay"),
+)
+check(
+    "tile-size matching against row siblings is gone",
+    "function enforceTileSize(el)" not in text
+    and "Math.abs(r.width-ref.width)>2" not in text,
 )
 
-# --- D2: clone goes into the panel row, next to the anchor slot -----------
+# --- D2: the clone is a fixed overlay in <body>, never a row child --------
 check(
-    "anchorSlot climbs single-renderer wrappers",
+    "anchorSlot only groups candidates into rows now",
     "function anchorSlot(el)" in text
     and "slot.parentElement.children.length===1" in text
     and "slot.parentElement.firstElementChild===slot" in text,
 )
 check(
-    "clone is inserted into the row beside the outer slot",
-    "const slot=info.el&&anchorSlot(info.el);" in text
-    and "const row=rowFromSlot(slot);" in text
-    and "row.insertBefore(el,slot);" in text
-    and "row.insertBefore(el,slot.nextSibling);" in text,
+    "clone is appended to document.body",
+    "try{document.body.appendChild(el)}catch(_)" in func_text("mountNative"),
 )
 check(
-    "no insertion inside yt-icon-button / next to the inner container",
-    "parent.insertBefore(el,anchor)" not in text
-    and "anchor.nextSibling)" not in text,
+    "overlay is position:fixed with z-index, zero margin, border-box",
+    'S.position="fixed"' in func_text("placeOverlay")
+    and 'S.zIndex="2147482000"' in func_text("placeOverlay")
+    and 'S.margin="0"' in func_text("placeOverlay")
+    and 'S.boxSizing="border-box"' in func_text("placeOverlay"),
 )
 check(
-    "adjacency check uses the slot, not the inner container",
-    "btnEl.previousElementSibling===slot" in text
-    and "btnEl.nextElementSibling===slot" in text,
+    "overlay sits one anchor width to the left, clamped at 0",
+    'S.left=Math.max(0,r.left-r.width)+"px"' in func_text("placeOverlay")
+    and 'S.top=r.top+"px"' in func_text("placeOverlay"),
+)
+check(
+    "row insertion helpers are gone (no put/insertBefore into the row)",
+    "function put(el,info)" not in text
+    and "row.insertBefore(el,slot);" not in text
+    and "row.insertBefore(el,slot.nextSibling);" not in text
+    and "parent.insertBefore(el,anchor)" not in text,
 )
 
 # --- D2: exactly one clone, stable placement, navigation ------------------
@@ -111,8 +124,8 @@ check(
 check(
     "ensurePlacement re-anchors the same node every tick",
     "function ensurePlacement()" in text
-    and "put(btnEl,info)" in text
-    and "btnEl.nextElementSibling===slot" in text,
+    and "placeOverlay(btnEl,info)" in func_text("ensurePlacement")
+    and 'if(btnEl.parentElement!==document.body){' in func_text("ensurePlacement"),
 )
 check(
     "href change and yt-navigate-finish reset the clone",
@@ -323,9 +336,25 @@ check(
     "tick ends a stale virtual focus and re-asserts the ring",
     "vfTick();" in func_text("tick")
     and "function vfTick()" in text
-    and "if(!btnEl||!btnEl.isConnected||!panelReady()){exitVirtual();return}" in func_text("vfTick")
+    and "if(!btnEl||!btnEl.isConnected||!panelVisible()){exitVirtual();return}" in func_text("vfTick")
     and 'if(!btnEl.classList.contains("zylon-focus")) ringOn(btnEl,true);' in func_text("vfTick")
     and "unringAnchors();" in func_text("vfTick"),
+)
+check(
+    "panel visibility is read from the anchor, not from the overlay",
+    "function panelVisible()" in text
+    and "function panelReady()" not in text
+    and "const anchor=currentAnchor;" in func_text("panelVisible")
+    and "anchor.getBoundingClientRect()" in func_text("panelVisible")
+    and 'el.classList.contains("zylon-hidden")' in func_text("panelVisible")
+    and "panelVisible()" in func_text("bridgeFocus")
+    and "panelVisible();" in func_text("ensurePlacement"),
+)
+check(
+    "__votTv reports placement and visibility for probes",
+    'placement:"overlay",visible:false' in text
+    and 'g.placement="overlay";' in text
+    and 'g.visible=!!(btnEl&&btnEl.isConnected&&btnEl.style.display!=="none");' in text,
 )
 check(
     "focusNode reports the clone while virtual focus holds",
@@ -386,6 +415,11 @@ for needle, label in [
 ]:
     check(label, needle in text)
 # 10. generator is the source of truth
+check(
+    "key helpers are defined exactly once",
+    all(text.count("function " + n + "(") == 1 for n in
+        ("removeClone", "placeOverlay", "panelVisible", "ensurePlacement")),
+)
 check("adapter lives in the generator", "ADAPTER = r'''" in gen)
 check("bundle was produced by the generator", "Generated from VOT" in text[:200])
 
