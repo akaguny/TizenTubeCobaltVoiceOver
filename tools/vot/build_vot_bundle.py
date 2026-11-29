@@ -225,8 +225,9 @@ SHIM = r'''
 # The remote cannot reach a floating div, and a floating div does not look
 # like part of YouTube TV. So the button is a clone of the native "Субтитры"
 # button inside the player control panel: it inherits the panel layout, the
-# show/hide behaviour and (critically) `hybridnavfocusable`, the attribute
-# the TV spatial-navigation engine uses to make an element D-pad reachable.
+# show/hide behaviour and the tile styling. D-pad reachability is NOT inherited
+# (focus is a closed component model); the virtual-focus bridge further down
+# provides it.
 ADAPTER = r'''
 /* VOT TV adapter: "Озвучка" in the player panel + remote hotkey fallback. */
 (function(){
@@ -238,6 +239,10 @@ ADAPTER = r'''
   const GLYPH_ATTR="data-vot-tv-glyph";
   const TILE_PROP="__votTile";
   const LEGACY_PILL=/[?&]votbtn=legacy(?:&|=|$)/.test(location.search);
+  // Focus-ring mode. "class" copies YouTube's own `zylon-focus` class onto the
+  // clone (default), "css" is the old CSSOM outline kept for A/B via
+  // `?votring=css` so the ring can be compared on a device without a rebuild.
+  const RING=/[?&]votring=css(?:&|=|$)/.test(location.search)?"css":"class";
   // Material "volume_up" glyph: a neutral stand-in for "audio track".
   const ICON_PATH="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
   const SVG_NS="http://www.w3.org/2000/svg";
@@ -252,6 +257,9 @@ ADAPTER = r'''
   const PLAY_PAUSE=/приостановить|воспроизвести|pause|play/i;
   let btnEl=null,pillEl=null,timer=null,lastEnter=0,lastEnterUp=0,lastActivate=0;
   let currentAnchor=null,lastHref=location.href,domObserver=null;
+  // Virtual-focus state: while `vf` is true the engine keeps focus on the real
+  // anchor and we treat the clone as focused (ring + swallowed keys).
+  let vf=false,vfAnchorEls=[],vfObs=null;
 
   // A same-value setAttribute still emits a MutationRecord. Our own DOM
   // observer listens for childList only, but comparing first also keeps the
@@ -262,7 +270,8 @@ ADAPTER = r'''
   }
   globalThis.__votTv={lastEnter:0,lastTrigger:null,lastTriggerAt:0,legacyPill:LEGACY_PILL,
     native:false,status:"none",playing:false,st:"none",anchor:null,
-    mountState:"idle",audio:{count:0,advancing:0}};
+    mountState:"idle",audio:{count:0,advancing:0},
+    virtualFocus:false,vfEnters:0,ringMode:RING};
 
   function pressHotkey(){
     const opts={code:HOTKEY,key:HOTKEY_KEY,bubbles:true,cancelable:true,composed:true};
@@ -505,8 +514,13 @@ ADAPTER = r'''
   function bind(el){
     if(el.__votBound) return;
     el.__votBound=true;
-    el.addEventListener("focus",()=>paintFocus(el,true));
-    el.addEventListener("blur",()=>paintFocus(el,false));
+    // Only the CSSOM fallback ring follows DOM focus. In "class" mode the ring
+    // is YouTube's own `zylon-focus`, applied by the virtual-focus bridge; a
+    // second outline on focus/blur would double it.
+    if(RING==="css"){
+      el.addEventListener("focus",()=>paintFocus(el,true));
+      el.addEventListener("blur",()=>paintFocus(el,false));
+    }
     // Capture phase: the player also listens for Enter (play/pause), so our
     // activation must not reach it.
     el.addEventListener("click",activate,true);
@@ -633,6 +647,7 @@ ADAPTER = r'''
   }
 
   function removeClone(){
+    exitVirtual();
     for(const n of ourTiles()){
       if(n!==btnEl) n.remove();
     }
@@ -853,6 +868,8 @@ ADAPTER = r'''
     g.st=s.st;
     g.audio={count:s.audio.count,advancing:s.audio.advancing};
     g.native=!!(btnEl&&btnEl.isConnected);
+    g.virtualFocus=vf;
+    g.ringMode=RING;
   }
 
   // React to VOT's own state changes instead of waiting for the next tick.
@@ -884,6 +901,7 @@ ADAPTER = r'''
       lastHref=location.href;
       removeClone();
     }
+    vfTick();
     // Exactly one instance, even if a stale row kept an extra clone.
     const clones=ourTiles();
     if(clones.length>1){
@@ -928,20 +946,26 @@ ADAPTER = r'''
 
   const isOkKey=e=>e.code==="Enter"||e.code==="NumpadEnter"||e.keyCode===13||e.key==="Enter";
 
-  // --- D-pad focus bridge -------------------------------------------------
-  // The panel's own buttons are `tabindex="-1"`; YouTube's closed-source
-  // "hybridnav" engine decides what is reachable from them, and a clone is not
-  // in that model. Chrome's spatial navigation cannot reach them either (it
-  // only walks focusable tabindex>=0 elements - verified), so the clone would
-  // be visible but unreachable. Bridge exactly one hop on each side: LEFT from
-  // "Субтитры" enters our button, RIGHT returns to it. Everything else is left
-  // to the page.
-  // On this TV e.code is empty for the D-pad and keyCode is missing from the
-  // first event of a pair, so e.key is the only reliable direction source.
+  // --- D-pad focus bridge: virtual focus ---------------------------------
+  // Focus in YouTube TV is a closed "zylon" component model, not DOM focus. A
+  // component with `props.focused=true` gets the `zylon-focus` class on render
+  // and its DOM node becomes `document.activeElement`; the class is painted
+  // along the whole focus path (measured on TCL BeyondTV, Cobalt 27.lts.10).
+  // An injected node cannot enter that model, so `btnEl.focus()` does not hold
+  // and no ring appears. The engine also skips a "bare" yt-button-container
+  // when it walks the panel row, so RIGHT from "Сохранить" jumps past the clone.
+  // Therefore the clone gets a *virtual* focus: the engine stays on the real
+  // anchor, we copy the engine's own `zylon-focus` class onto the clone, strip
+  // it from the anchor, and swallow the keys while focus is "ours".
+  // On this TV e.code is empty for the D-pad and keyCode is sometimes missing
+  // from the second event of a pair, so e.key is the only reliable direction
+  // source (with keyCode 37/39/38/40 as fallback).
   const arrowDir=e=>{
     const k=e.key||"",c=e.code||"";
     if(k==="ArrowLeft"||c==="ArrowLeft"||e.keyCode===37) return "left";
     if(k==="ArrowRight"||c==="ArrowRight"||e.keyCode===39) return "right";
+    if(k==="ArrowUp"||c==="ArrowUp"||e.keyCode===38) return "up";
+    if(k==="ArrowDown"||c==="ArrowDown"||e.keyCode===40) return "down";
     return "";
   };
   // Only bridge while the panel is actually on screen: YouTube hides it with
@@ -968,35 +992,154 @@ ADAPTER = r'''
     if(e.stopImmediatePropagation)e.stopImmediatePropagation();
     else if(e.stopPropagation)e.stopPropagation();
   }
-  function bridgeFocus(e){
-    const dir=arrowDir(e);
-    if(!dir) return;
-    if(!panelReady()) return;
-    // Use the anchor we actually mounted against ("Субтитры" is not always in
-    // the panel): the bridge must work for "Настройки"/"Мини-плеер" too.
-    const cc=currentAnchor&&currentAnchor.isConnected?currentAnchor:null;
-    if(!cc) return;
-    // e.target is often YTLR-WATCH-DEFAULT / YTLR-PROGRESS-BAR even while DOM
-    // focus sits on the panel button, so drive the bridge from activeElement.
-    const ours=!!focusNode();
-    const focusedCc=document.activeElement===cc||
-      (document.activeElement&&document.activeElement.closest&&
-       document.activeElement.closest("yt-button-container")===cc);
-    if(ours&&dir==="right"){
-      swallow(e);
-      try{cc.focus({preventScroll:true})}catch(_){}
-      paintFocus(btnEl,false);
+
+  // The real anchor, resolved to a yt-button-container. `currentAnchor` is the
+  // resolved anchor itself (the bridge must also work when "Субтитры" is
+  // absent and the anchor is "Настройки"/"Мини-плеер").
+  function anchorContainer(){
+    const a=currentAnchor;
+    if(!a||!a.isConnected) return null;
+    if(a.tagName==="YT-BUTTON-CONTAINER") return a;
+    return a.querySelector("yt-button-container");
+  }
+  // True when the engine itself considers `el` focused. On this platform DOM
+  // focus alone is not proof (it is replaced on every render), hence the class.
+  function engineFocus(el){
+    if(!el) return false;
+    try{
+      if(el.classList&&el.classList.contains("zylon-focus")) return true;
+    }catch(_){}
+    const a=document.activeElement;
+    return !!a&&(a===el||(el.contains&&el.contains(a)));
+  }
+  // Ring abstraction: YouTube's own class in "class" mode, the CSSOM outline
+  // in "css" mode (`?votring=css`) for A/B without a rebuild.
+  function ringOn(el,on){
+    if(!el) return;
+    try{
+      if(RING==="class"){
+        if(on) el.classList.add("zylon-focus");
+        else el.classList.remove("zylon-focus");
+      }else{
+        paintFocus(el,on);
+      }
+    }catch(_){}
+  }
+  // The engine returns `zylon-focus` to the anchor whenever it re-renders (it
+  // believes it still owns focus). Keep peeling it off while `vf` so the ring
+  // never appears twice.
+  function unringAnchors(){
+    for(const el of vfAnchorEls){
+      try{el.classList.remove("zylon-focus")}catch(_){}
+    }
+  }
+  function enterVirtual(){
+    if(vf||!btnEl) return;
+    vf=true;
+    const ac=anchorContainer();
+    vfAnchorEls=[];
+    if(ac){
+      // The class lives on the whole focus path; remember every node we strip
+      // so the exit can put it back exactly where it was.
+      const path=[ac];
+      const rr=ac.closest&&ac.closest("ytlr-button-renderer");
+      const cb=ac.closest&&ac.closest("ytlr-captions-button");
+      if(rr) path.push(rr);
+      if(cb) path.push(cb);
+      for(const el of path){
+        if(el.classList&&el.classList.contains("zylon-focus")){
+          try{el.classList.remove("zylon-focus")}catch(_){}
+          vfAnchorEls.push(el);
+        }
+      }
+      try{
+        vfObs=new MutationObserver(()=>{if(vf) unringAnchors()});
+        vfObs.observe(ac,{attributes:true,attributeFilter:["class"],subtree:true});
+      }catch(_){vfObs=null}
+    }
+    ringOn(btnEl,true);
+    // The acceptance check reads `document.activeElement`, so it must be the
+    // clone; this is cosmetic only and may be reverted by the next render.
+    try{btnEl.focus({preventScroll:true})}catch(_){}
+    try{globalThis.__votTv.vfEnters=(globalThis.__votTv.vfEnters||0)+1}catch(_){}
+  }
+  function exitVirtual(){
+    try{if(vfObs) vfObs.disconnect()}catch(_){}
+    vfObs=null;
+    if(!vf){
+      try{ringOn(btnEl,false)}catch(_){}
       return;
     }
-    if(!ours&&focusedCc&&dir==="left"){
-      swallow(e);
-      try{btnEl.focus({preventScroll:true})}catch(_){}
+    vf=false;
+    ringOn(btnEl,false);
+    for(const el of vfAnchorEls){
+      try{
+        if(el.isConnected&&el.classList&&!el.classList.contains("zylon-focus")){
+          el.classList.add("zylon-focus");
+        }
+      }catch(_){}
     }
+    if(btnEl&&document.activeElement===btnEl){try{btnEl.blur()}catch(_){}}
+    vfAnchorEls=[];
+  }
+
+  // Keep the virtual focus honest between key presses. The panel auto-hides
+  // ~5.5 s after the last key the app saw; the engine then moves focus to
+  // YTLR-PROGRESS-BAR and our tick removes the clone (no anchor). Either way
+  // the virtual focus must end, otherwise a stale ring or a stuck key gate
+  // survives the panel. In "class" mode also re-assert the ring on the clone
+  // and peel it off the anchor, because the engine re-renders its own class
+  // back onto the anchor whenever it still believes it owns focus.
+  function vfTick(){
+    if(!vf) return;
+    try{
+      if(!btnEl||!btnEl.isConnected||!panelReady()){exitVirtual();return}
+      if(RING==="class"){
+        if(!btnEl.classList.contains("zylon-focus")) ringOn(btnEl,true);
+        unringAnchors();
+      }
+    }catch(_){
+      try{exitVirtual()}catch(_){}
+    }
+  }
+
+  function bridgeFocus(e){
+    try{
+      if(!panelReady()){if(vf) exitVirtual();return}
+      const ac=anchorContainer();
+      if(!ac){if(vf) exitVirtual();return}
+      const dir=arrowDir(e);
+      // LEFT from the engine-focused anchor enters the virtual focus. Note the
+      // engine never lands on the clone by itself.
+      if(dir==="left"&&!vf&&engineFocus(ac)){
+        swallow(e);
+        enterVirtual();
+        return;
+      }
+      if(!vf) return;
+      if(dir==="right"){
+        // Stay in the model: hand focus back to the anchor, whose own class is
+        // restored by exitVirtual(), so RIGHT never falls through to
+        // "Управление скоростью"/"Настройки".
+        swallow(e);
+        exitVirtual();
+        return;
+      }
+      if(dir==="left"){swallow(e);return}
+      if(dir==="up"||dir==="down"){exitVirtual();return}
+      // BACK / Escape leaves the panel: let the engine handle it.
+      if(e.keyCode===4||e.key==="GoBack"||e.key==="Escape"||e.key==="Backspace"){
+        exitVirtual();
+      }
+    }catch(_){}
   }
   window.addEventListener("keydown",bridgeFocus,true);
   // The JS property survives a re-render, the data-* attribute does not, so
   // the property is the primary marker and the attribute is compatibility.
+  // Under virtual focus DOM focus may have drifted away from the clone, but the
+  // key still belongs to us: report the clone so activation sees it.
   function focusNode(){
+    if(vf&&btnEl&&btnEl.isConnected) return btnEl;
     const a=document.activeElement;
     if(!a) return null;
     if(a.__votTile) return a;

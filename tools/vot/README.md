@@ -83,23 +83,62 @@ and the clone is inserted into the panel row as a sibling of the outer slot
 
 ### Focus
 
-The panel's buttons carry `tabindex="-1"`; reachability comes from YouTube's
-closed-source `hybridnav` engine, which does not know about injected nodes.
-Chrome's own spatial navigation cannot reach such elements either (verified
-experimentally: it only walks `tabindex>=0`). The adapter therefore bridges
-exactly one hop in each direction, and only while the panel is actually visible:
+Focus on YouTube TV is **not** DOM focus. It is a component model inside the
+closed-source "zylon" incremental-DOM framework: a component with
+`props.focused=true` gets the `zylon-focus` class on render and its DOM node is
+pushed into `document.activeElement`. The class appears along the whole focus
+path (`ytlr-app` → `ytlr-watch-page` → … → `ytlr-button-renderer` →
+`yt-button-container`). Measured on the TCL BeyondTV (Android TV 11, Cobalt
+27.lts.10):
 
-* `ArrowLeft` while `document.activeElement` is the actual anchor
-  ("Субтитры", or "Настройки"/"Мини-плеер") focuses the clone.
-* `ArrowRight` while `document.activeElement` is the clone focuses that same
-  anchor.
+* `btnEl.focus()` on an injected node does not hold — the next render replaces
+  `document.activeElement` and no ring appears.
+* The panel row (`DIV.clJQEe` inside `ytlr-player-actions-container`) is walked
+  by the engine over *components*, so a "bare" `yt-button-container` is skipped:
+  `ArrowRight` from "Сохранить" went to "Управление скоростью", past the clone.
+* Adding `zylon-ve` or `hybridnavfocusable` to the clone changes nothing; the
+  attribute is not read by anything on this platform (a grep of the Cobalt tree
+  finds only our own bundle). It is still set, because it is harmless and may be
+  used elsewhere.
+
+So the adapter implements a **virtual focus**: the engine keeps its focus on the
+real anchor ("Субтитры", or "Настройки"/"Мини-плеер"), while the adapter treats
+the clone as focused.
+
+* `ArrowLeft` while the anchor is engine-focused (`zylon-focus` on it, or
+  `document.activeElement` inside it) calls `enterVirtual()`: `zylon-focus` is
+  removed from the anchor and its `ytlr-button-renderer`/
+  `ytlr-captions-button` wrappers (remembered in `vfAnchorEls`), the class is
+  put on the clone, and the clone is `focus()`ed so probes see it as
+  `document.activeElement`. A `MutationObserver` keeps peeling the class off the
+  anchor if the engine re-renders it back.
+* `ArrowRight` while virtual focus holds is swallowed and `exitVirtual()`
+  restores `zylon-focus` on the remembered anchor nodes, so the ring returns to
+  "Субтитры" instead of jumping to "Управление скоростью"/"Настройки".
+* `ArrowLeft` is swallowed (stay put); `ArrowUp`/`ArrowDown` and BACK/Escape end
+  the virtual focus *without* swallowing the key, so the engine leaves the panel
+  itself.
+* `Enter`/`Space` are handled by the existing activation path: `focusNode()`
+  returns the clone whenever `vf` is set, so OK toggles the dub and never reaches
+  the player's play/pause handler (the key is still grabbed at `window` capture).
+
+The clone gets the same style classes as the anchor's container, so the class
+`zylon-focus` draws YouTube's **native** focus ring — no custom outline. A 1.2 s
+tick (`vfTick()`) also ends the virtual focus when the clone/anchor is gone or
+the panel auto-hides (it hides ~5.5 s after the last key the app saw, then the
+engine moves focus to `YTLR-PROGRESS-BAR`), and re-asserts the ring.
+
+`?votring=css` switches the ring to the old CSSOM outline (`paintFocus()`) for an
+A/B on a device without a rebuild; in that mode `focus`/`blur` handlers paint it.
+`__votTv` exposes `virtualFocus`, `vfEnters` (how many times the bridge engaged)
+and `ringMode` for CDP probes.
 
 On the Xiaomi remote, `e.code` is empty for the D-pad and `keyCode` is missing
-from the first event of a pair, so the direction comes from `e.key`
-(`ArrowLeft`/`ArrowRight`). The event `target` is often
-`YTLR-WATCH-DEFAULT`/`YTLR-PROGRESS-BAR` even while DOM focus is on the panel,
-so the bridge reads `document.activeElement` (via `focusNode()`) instead of
-trusting `e.target`.
+from one event of a pair, so the direction comes from `e.key`
+(`ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`, with `keyCode` 37/39/38/40 as a
+fallback). The event `target` is often `YTLR-WATCH-DEFAULT`/`YTLR-PROGRESS-BAR`,
+so the bridge never trusts it and reads the anchor/`document.activeElement`
+instead.
 
 YouTube re-renders the panel when it opens and may replace the row that held the
 clone. A replaced row drops `hybridnavfocusable` and leaves the tile in a stale
@@ -109,17 +148,13 @@ every tick and `syncState()` re-asserts the focus attribute. A YouTube re-render
 also drops unknown `data-*` attributes from the tile, so both functions (and the
 tick) re-assert `data-vot-tv-button="1"`; the authoritative marker is the JS
 property `__votTile` (set on the clone, survives the re-render). `focusNode()`
-checks it on `document.activeElement`, and `isOurs()` accepts either that focus
-or an event target inside our tile/pill, so a probe that momentarily sees no
+checks it on `document.activeElement` (and returns the clone outright under
+virtual focus), and `isOurs()` accepts either that focus or an event target
+inside our tile/pill, so a probe that momentarily sees no
 `[data-vot-tv-button]` still cannot mistake the clone for an anchor. A connected,
 placed clone without the attribute gets it restored, never duplicated. When the
 anchor disappears the clone is removed from the DOM instead of being left at
 `0×0` or drifting into the left cluster.
-
-All other arrow presses are left to the page, so panel and page navigation are
-untouched. The clone also sets `hybridnavfocusable="true"` and `tabindex="-1"` so
-it looks identical to its siblings, and paints its own focus ring on
-`focus`/`blur` (YouTube would draw one for its own controls).
 
 ### Activation
 

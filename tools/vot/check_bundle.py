@@ -259,10 +259,87 @@ check(
     "findTranslateButton()" in text and "pressHotkey()" in text,
 )
 check(
-    "focus bridge uses the actual mounted anchor",
-    "const cc=currentAnchor&&currentAnchor.isConnected?currentAnchor:null;" in text,
+    "focus bridge enters virtual focus from the engine-focused anchor",
+    "function anchorContainer()" in text
+    and "function engineFocus(el)" in text
+    and "function enterVirtual()" in text
+    and "function exitVirtual()" in text
+    and 'if(dir==="left"&&!vf&&engineFocus(ac)){' in func_text("bridgeFocus")
+    and "enterVirtual();" in func_text("bridgeFocus"),
 )
-check("own focus ring painted", "function paintFocus" in text)
+check(
+    "virtual focus borrows YouTube's own ring class",
+    'const RING=/[?&]votring=css(?:&|=|$)/.test(location.search)?"css":"class";' in text
+    and "function ringOn(el,on)" in text
+    and 'el.classList.add("zylon-focus")' in func_text("ringOn")
+    and 'el.classList.remove("zylon-focus")' in func_text("ringOn"),
+)
+check(
+    "anchor ring is stripped on enter and restored on exit",
+    "vfAnchorEls=[]" in text
+    and 'closest("ytlr-button-renderer")' in func_text("enterVirtual")
+    and 'closest("ytlr-captions-button")' in func_text("enterVirtual")
+    and "unringAnchors()" in func_text("enterVirtual")
+    and "for(const el of vfAnchorEls){" in func_text("exitVirtual")
+    and 'el.classList.add("zylon-focus")' in func_text("exitVirtual"),
+)
+check(
+    "enterVirtual focuses the clone and counts entries",
+    "btnEl.focus({preventScroll:true})" in func_text("enterVirtual")
+    and "vfEnters" in func_text("enterVirtual")
+    and "virtualFocus:false,vfEnters:0,ringMode:RING" in text,
+)
+check(
+    "exitVirtual clears the ring, observer and DOM focus",
+    "vfObs.disconnect()" in func_text("exitVirtual")
+    and "ringOn(btnEl,false)" in func_text("exitVirtual")
+    and "if(btnEl&&document.activeElement===btnEl){try{btnEl.blur()}catch(_){}}" in func_text("exitVirtual")
+    and "vfAnchorEls=[];" in func_text("exitVirtual"),
+)
+check(
+    "MutationObserver re-strips the anchor ring while vf",
+    "vfObs=new MutationObserver" in func_text("enterVirtual")
+    and 'attributeFilter:["class"]' in func_text("enterVirtual"),
+)
+check(
+    "RIGHT is swallowed and releases the virtual focus",
+    'if(dir==="right"){' in func_text("bridgeFocus")
+    and "exitVirtual();" in func_text("bridgeFocus")
+    and "swallow(e);" in func_text("bridgeFocus"),
+)
+check(
+    "LEFT is swallowed while virtual focus holds the tile",
+    'if(dir==="left"){swallow(e);return}' in func_text("bridgeFocus"),
+)
+check(
+    "UP/DOWN leave without swallowing the key",
+    'if(dir==="up"||dir==="down"){exitVirtual();return}' in func_text("bridgeFocus"),
+)
+check(
+    "BACK hands focus back to the engine",
+    'e.keyCode===4||e.key==="GoBack"||e.key==="Escape"||e.key==="Backspace"' in func_text("bridgeFocus"),
+)
+check(
+    "tick ends a stale virtual focus and re-asserts the ring",
+    "vfTick();" in func_text("tick")
+    and "function vfTick()" in text
+    and "if(!btnEl||!btnEl.isConnected||!panelReady()){exitVirtual();return}" in func_text("vfTick")
+    and 'if(!btnEl.classList.contains("zylon-focus")) ringOn(btnEl,true);' in func_text("vfTick")
+    and "unringAnchors();" in func_text("vfTick"),
+)
+check(
+    "focusNode reports the clone while virtual focus holds",
+    "if(vf&&btnEl&&btnEl.isConnected) return btnEl;" in func_text("focusNode"),
+)
+check(
+    "paintFocus is wired to focus/blur only in css mode",
+    'if(RING==="css"){' in func_text("bind")
+    and 'el.addEventListener("focus",()=>paintFocus(el,true));' in func_text("bind"),
+)
+check(
+    "removing the clone also ends the virtual focus",
+    "exitVirtual();" in func_text("removeClone"),
+)
 
 # --- D7: keys arrive with e.key only, target is not focus ------------------
 check(
@@ -278,9 +355,10 @@ check(
     and "if(a.__votTile) return a;" in func_text("focusNode"),
 )
 check(
-    "bridgeFocus compares document.activeElement with the anchor",
-    "document.activeElement===cc" in func_text("bridgeFocus")
-    and "document.activeElement.closest" in func_text("bridgeFocus"),
+    "bridgeFocus is driven by engineFocus, not document.activeElement alone",
+    "engineFocus(ac)" in func_text("bridgeFocus")
+    and "function engineFocus(el)" in text
+    and 'el.classList.contains("zylon-focus")' in func_text("engineFocus"),
 )
 activate_def = re.search(r"const isActivateKey=e=>(.*?);", text, re.S)
 check(
