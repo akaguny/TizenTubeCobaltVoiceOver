@@ -1002,7 +1002,9 @@ ADAPTER = r'''
         if(cs.display==="none"||cs.visibility==="hidden") return false;
         if(cs.opacity!==""&&Number(cs.opacity)===0) return false;
       }
-      if(el.classList&&el.classList.contains("zylon-hidden")) return false;
+      // No `zylon-hidden` test: the panel's own actions container carries that
+      // class while the panel is on screen (measured on TCL), so treating it as
+      // hidden hides the tile whenever the panel actually shows.
       el=el.parentElement;
     }
     return true;
