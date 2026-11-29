@@ -108,6 +108,76 @@ cover both cold start and rebuilds.
   (`#vot-tv-toggle`) for debugging. Without that query parameter no pill is
   created at all.
 
+## Android TV devices
+
+Checked on a Xiaomi `MiTV-AYFR0` (Android TV 14), the second reference device
+after the TCL BeyondTV. Scripts and the step-by-step bring-up live in
+[`dev/README.md`](dev/README.md); the session write-up is
+[`docs/handoffs/2026-11-29-handoff-6-xiaomi.md`](docs/handoffs/2026-11-29-handoff-6-xiaomi.md).
+
+### Device
+
+* `MiTV-AYFR0`, Android TV 14, `192.168.0.146:5555`.
+* Package `io.gh.reisxd.tizentube.cobalt.vot`, app UID `10114` in the
+  ByeByeDPI allow-list.
+* Verified build: `Cobalt.apk` from
+  `/home/qwe/build/cobalt-vot/src/out/android-arm_devel/apks/`, sha256
+  `e8b83b95e48441d8414cc5c911437276278b8ca8cd869fd37f4e49546d84d741`,
+  120 645 849 bytes; the on-device sha256 matched. VOT bundle 1.12.10.
+
+### CDP bring-up
+
+1. Launch with
+   `--remote-debugging-socket-name=cobalt_vot_devtools`.
+2. `adb forward tcp:9345 localabstract:cobalt_vot_devtools`.
+3. `http://127.0.0.1:9345/json/version` reports
+   `Android-Package: io.gh.reisxd.tizentube.cobalt.vot`,
+   `Cobalt/27.lts.10.1041864-devel`, `Xiaomi_ATV_s4_2021`.
+4. Reconnect the websocket only after these steps; the full order is in
+   `dev/README.md`.
+
+### Confirmed
+
+* **The button is in the player panel.**
+  `yt-button-container[aria-label="Озвучка"]`: 72×72,
+  `hybridnavfocusable="true"`, `data-vot-tv-icon="volume_up"`,
+  `aria-pressed="false"`, `data-vot-status="none"`.
+* **Focus is reachable with a real D-pad.** From "Подписаться",
+  4×`KEYCODE_DPAD_LEFT` puts our button into `document.activeElement`, the focus
+  outline class (`… lu66D`) appears, rect `[96,753,72,72]`.
+* **Activation works.** `KEYCODE_DPAD_CENTER` sets `aria-pressed="true"`,
+  `data-vot-status="success"`, and VOT's own
+  `segmented-button[data-status]="success"`; a second press returns
+  `aria-pressed="false"` and `status="none"`. The video does **not** pause
+  (`video.paused=false`, `currentTime` keeps growing).
+
+### Blockers
+
+* **No sound: the mp3 blocker.** An `<audio>` element is created
+  (`new Audio(url)`, `crossOrigin="anonymous"`, src
+  `vtrans.s3-private.mds.yandex.net/tts/prod/<id>.mp3`) but reports
+  `error.code=4` (`MEDIA_ERR_SRC_NOT_SUPPORTED`), `readyState=0`,
+  `currentTime` does not grow, `paused=false`. The same file via `fetch` gives
+  HTTP 200, `content-type: audio/mpeg`, 19 256 259 bytes, first bytes `ID3`; a
+  `blob:` URL in the same document still gives `error.code=4`;
+  `AudioContext.decodeAudioData` on those bytes throws `EncodingError`. WAV
+  decodes (`ok 0.50s`), `MediaSource.isTypeSupported('audio/mpeg')=true`,
+  `audio/mp4; codecs="mp4a.40.2"` = true, `audio/ogg; codecs="vorbis"` = false;
+  `canPlayType('audio/mpeg')='probably'` lies. Conclusion: this build has no
+  mp3 decoder, exactly as on TCL. See the handoff and `tizentube-vot: mp3-блокер`.
+* **CSP is clean for media.** There are no `media-src`/`connect-src` errors in
+  the console (only `style-src` and YouTube's own errors). VOT requests
+  (`session/create`, `video-translation/translate`) go through the native bridge
+  `cobalt/shell/browser/vot_net_bridge.cc` and are invisible to the page-level
+  Network API; success shows up as `data-status="success"` and a valid mp3 (200, 19 MB) on the CDN.
+* **Placement defect without "Субтитры".** The clone drifts into the left
+  cluster of the row (`x=96`), left of "Канал"; on the checked videos
+  (`iG9CE55wbtY`, `dQw4w9WgXcQ`) the panel has no "Субтитры", so
+  `ensurePlacement()` finds no CC anchor. On `iG9CE55wbtY` the clone was taken
+  from the channel avatar button (inside `yt-avatar-icon`, visually the channel
+  logo), on `dQw4w9WgXcQ` from a `yt-icon`+svg (`volume_up` glyph). Without the
+  CC button the button's appearance is unstable.
+
 ## Build
 
 ```bash

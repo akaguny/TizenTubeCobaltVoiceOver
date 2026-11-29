@@ -1,0 +1,24 @@
+const base = process.argv[2];
+const mode = process.argv[3] || 'read';
+const install = `(()=>{window.__mprobe=[];
+const rec=(k,v)=>{try{window.__mprobe.push(k+' '+String(v).slice(0,300))}catch(_){}};
+const op=HTMLMediaElement.prototype.play;
+HTMLMediaElement.prototype.play=function(){rec('play',this.tagName+' '+(this.currentSrc||this.src||''));const p=op.apply(this,arguments);
+ if(p&&p.catch)p.catch(e=>rec('play-reject',(e&&e.name)+': '+(e&&e.message)));
+ return p};
+document.addEventListener('error',e=>{const t=e.target;if(t&&/^(AUDIO|VIDEO)$/.test(t.tagName))rec('media-error',t.tagName+' err='+(t.error&&t.error.code)+' '+(t.currentSrc||t.src||'').slice(0,200))},true);
+const oc=document.createElement.bind(document);
+document.createElement=function(n,...a){const el=oc(n,...a);if(String(n).toLowerCase()==='audio'){try{el.addEventListener('error',()=>rec('audio-err',(el.error&&el.error.code)+' '+String(el.src).slice(0,200)))}catch(_){}}return el};
+window.Audio=new Proxy(window.Audio,{construct(t,args){const a=new t(...args);rec('new Audio',String(args[0]||'').slice(0,200));try{a.addEventListener('error',()=>rec('audio-err',(a.error&&a.error.code)+' '+String(a.src).slice(0,200)))}catch(_){}return a}});
+return 'installed'})()`;
+const read = `(()=>JSON.stringify({probe:window.__mprobe||[],btn:(()=>{const b=document.querySelector('[data-vot-tv-button]');return b?{pressed:b.getAttribute('aria-pressed'),st:b.getAttribute('data-vot-status')}:null})()}))()`;
+const expr = mode === 'install' ? install : read;
+(async () => {
+  const list = await (await fetch(base + "/json/list")).json();
+  const t = list.filter(x => x.url.includes('youtube.com'))[0];
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws')); });
+  ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id === 1) { console.log(d.result.result.value); process.exit(0); } };
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, returnByValue: true } }));
+  setTimeout(() => { console.log('timeout'); process.exit(1); }, 15000);
+})();
