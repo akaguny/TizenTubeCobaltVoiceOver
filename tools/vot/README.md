@@ -164,7 +164,8 @@ after the TCL BeyondTV. Scripts and the step-by-step bring-up live in
   decodes (`ok 0.50s`), `MediaSource.isTypeSupported('audio/mpeg')=true`,
   `audio/mp4; codecs="mp4a.40.2"` = true, `audio/ogg; codecs="vorbis"` = false;
   `canPlayType('audio/mpeg')='probably'` lies. Conclusion: this build has no
-  mp3 decoder, exactly as on TCL. See the handoff and `tizentube-vot: mp3-блокер`.
+  mp3 decoder, exactly as on TCL. See the handoff and the tracking card
+  `t_54461e75` on the `tizentube-vot` board.
 * **CSP is clean for media.** There are no `media-src`/`connect-src` errors in
   the console (only `style-src` and YouTube's own errors). VOT requests
   (`session/create`, `video-translation/translate`) go through the native bridge

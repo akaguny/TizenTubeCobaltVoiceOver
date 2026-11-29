@@ -91,11 +91,27 @@ Diagnose in this order; it is also the order to use when CDP "disappears".
 | `focus_state.js` | Prints the active element, its rect/classes, and whether our "Озвучка" button is focused and has a focus class. | MiTV session: D-pad focus verification. |
 | `net_capture2.js` | Triggers translation twice and prints all non-Google requests/responses for a given duration. | MiTV session: what the page's Network API actually sees. |
 
+### Artifact directory baked into the wrappers
+
+`ui_bench.sh`, `ui_bench2.sh`, `measure_react.sh`, `install_and_test.sh` and
+`wait_and_install.sh` are kept byte-identical to the session that produced them,
+so they still point at the original artifact directory:
+
+```
+ART=/home/qwe/.hermes/artifacts/tizentube-vot/2026-11-27
+```
+
+They load `cdp_eval.js` from `$ART` (not from this directory) and write their
+outputs there (`lag-*.json`, `logs/device-test.log`, screenshots). Either create
+that directory again or copy a script and rewrite `ART` before running it.
+`bench_ui.js`, `install_and_test.sh` and `wait_and_install.sh` also carry the
+device address `192.168.0.146:5555` literally.
+
 ## Known blockers
 
 * mp3 does not decode in this build — see
   `../docs/handoffs/2026-11-29-handoff-6-xiaomi.md` and the tracking card
-  `tizentube-vot: mp3-блокер`.
+  `t_54461e75` (board `tizentube-vot`).
 * There are no `media-src` / `connect-src` CSP errors; VOT requests go through the
   native bridge `cobalt/shell/browser/vot_net_bridge.cc`, so they are invisible
   to the page-level Network API.
